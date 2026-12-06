@@ -103,7 +103,7 @@ jobs:
           helm push "dist/repositorio-k8s-${VERSION}.tgz" "${{ env.CHART_REGISTRY }}"
 
       - name: Upload Helm chart artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: helm-chart
           path: dist/repositorio-k8s-*.tgz
