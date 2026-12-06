@@ -1,5 +1,9 @@
 # repositorio-k8s
 
+[![CI](https://github.com/rexops/repositorio-k8s/actions/workflows/ci.yml/badge.svg)](https://github.com/rexops/repositorio-k8s/actions/workflows/ci.yml)
+[![Release](https://github.com/rexops/repositorio-k8s/actions/workflows/release.yml/badge.svg)](https://github.com/rexops/repositorio-k8s/actions/workflows/release.yml)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 Kubernetes controller and node agent that continuously synchronize cluster topology, host OS SBOMs, and container image SBOMs into Repositorio's Service Tree for vulnerability scanning.
 
 ## Architecture
@@ -13,13 +17,14 @@ See [docs/architecture.md](docs/architecture.md) for full design details.
 
 ## Development
 
-All tools (`go`, `golangci-lint`, `gopls`, `kubectl`, `kustomize`, `kind`, `trivy`) are managed with [devenv](https://devenv.sh/).
+All tools (`go`, `golangci-lint`, `gopls`, `kubectl`, `kustomize`, `helm`, `kind`, `trivy`) are managed with [devenv](https://devenv.sh/).
 
 ```sh
 devenv shell -- go build ./cmd/repositorio-k8s
 devenv shell -- go test -race ./...
 devenv test
 devenv shell -- kustomize build deploy/base
+devenv shell -- helm lint charts/repositorio-k8s
 ```
 
 ## Configuration
@@ -67,6 +72,24 @@ kubectl apply -k deploy/base
 
 For automated token rotation without restarting pods, mount the token file into both the controller and agent containers and set `REPOSITORIO_TOKEN_FILE=/var/run/secrets/repositorio/token`. Alternatively, `REPOSITORIO_USER` and `REPOSITORIO_PASSWORD` remain supported for session-based login.
 
+### Deploy with Helm
+
+Install or upgrade `repositorio-k8s` using the Helm chart under [charts/repositorio-k8s](charts/repositorio-k8s/README.md):
+
+```sh
+kubectl create namespace repositorio-k8s
+kubectl -n repositorio-k8s create secret generic repositorio-k8s-credentials \
+  --from-literal=REPOSITORIO_API_TOKEN="<jwt-token>"
+
+helm upgrade --install repositorio-k8s charts/repositorio-k8s \
+  --namespace repositorio-k8s \
+  --set repositorio.apiUrl="https://repositorio.example.net" \
+  --set repositorio.clusterName="k8s-prod" \
+  --set auth.existingSecret="repositorio-k8s-credentials"
+```
+
+To deploy only the controller without the node agent DaemonSet, pass `--set agent.enabled=false`. See [charts/repositorio-k8s/README.md](charts/repositorio-k8s/README.md) for all chart values and authentication options (including inline tokens and rotatable `tokenFile` mounts).
+
 ## Local Testing with kind
 
 Build the local container image and load it into a 3-node `kind` cluster:
@@ -102,3 +125,15 @@ Clean up the local cluster:
 ```sh
 devenv shell -- kind delete cluster --name repositorio-e2e
 ```
+
+## Contributing
+
+Contributions are welcome! Please read the [Contributing Guide](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md) before opening an issue or pull request.
+
+## Security
+
+Please do not open public issues for security vulnerabilities. Review [SECURITY.md](SECURITY.md) for private reporting instructions.
+
+## License
+
+`repositorio-k8s` is licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution details.

@@ -1,0 +1,73 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in repositorio-k8s
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report a bug!
+        - If you are reporting a **security vulnerability**, please do **not** open a public issue. Use [Private Vulnerability Reporting](https://github.com/rexops/repositorio-k8s/security/advisories/new) or follow [SECURITY.md](https://github.com/rexops/repositorio-k8s/blob/main/SECURITY.md).
+        - Make sure to redact any API tokens, passwords, or internal URLs from logs and manifests.
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: A clear and concise description of what the bug is.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to Reproduce
+      description: Steps or manifests needed to reproduce the issue.
+      placeholder: |
+        1. Deploy repositorio-k8s with ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What you expected to happen and what happened instead.
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Controller
+        - Node Agent
+        - Helm Chart
+        - Kustomize Manifests
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: repositorio-k8s Version
+      description: Output of `repositorio-k8s version` or container image tag/digest.
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Kubernetes version, distribution (e.g., kubeadm, EKS, k3s, kind), and container runtime (e.g., containerd, CRI-O).
+      placeholder: |
+        - Kubernetes: v1.31.x
+        - Distribution: kind / k3s / EKS
+        - Container runtime: containerd
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs
+      description: JSON logs from the controller or agent pod (with tokens and secrets redacted).
+      render: shell

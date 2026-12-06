@@ -1,0 +1,36 @@
+name: Feature Request
+description: Suggest an enhancement or new capability for repositorio-k8s
+title: "[Feature]: "
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the problem you are trying to solve or the workflow you want to support.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you would like this to work (configuration options, behavior, Helm values, etc.).
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds or alternative designs you have considered.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Controller
+        - Node Agent
+        - Helm Chart
+        - Kustomize Manifests
+        - Documentation
+        - Other
