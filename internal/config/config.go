@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -23,37 +24,57 @@ const (
 	defaultHostRootPath     = "/host"
 	defaultResyncInterval   = 5 * time.Minute
 	defaultNodeScanInterval = time.Hour
+	defaultDebounceInterval = 2 * time.Second
+	defaultOrphanPolicy     = "keep"
+	defaultLeaseNamespace   = "default"
+	defaultLeaseName        = "repositorio-k8s-controller"
 )
 
 // Config holds settings shared by the controller and node agent.
 type Config struct {
-	ClusterName         string
-	Environment         string
-	RepositorioURL      string
-	RepositorioUser     string
-	RepositorioPassword string
-	NodeName            string
-	HostRootPath        string
-	IncludeNamespaces   []string
-	ExcludeNamespaces   []string
-	ResyncInterval      time.Duration
-	NodeScanInterval    time.Duration
+	ClusterName             string
+	Environment             string
+	RepositorioURL          string
+	RepositorioUser         string
+	RepositorioPassword     string
+	RepositorioSessionToken string
+	Kubeconfig              string
+	OrphanPolicy            string
+	DebounceInterval        time.Duration
+	LeaderElect             bool
+	LeaseNamespace          string
+	LeaseName               string
+	LeaseIdentity           string
+	NodeName                string
+	HostRootPath            string
+	IncludeNamespaces       []string
+	ExcludeNamespaces       []string
+	ResyncInterval          time.Duration
+	NodeScanInterval        time.Duration
 }
 
 // LoadFromEnv reads configuration from REPOSITORIO_K8S_* and REPOSITORIO_* environment variables.
 func LoadFromEnv() (Config, error) {
+	hostname, _ := os.Hostname()
 	cfg := Config{
-		ClusterName:         strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_CLUSTER_NAME")),
-		Environment:         defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_ENVIRONMENT"), defaultEnvironment),
-		RepositorioURL:      strings.TrimRight(strings.TrimSpace(os.Getenv("REPOSITORIO_API_URL")), "/"),
-		RepositorioUser:     strings.TrimSpace(os.Getenv("REPOSITORIO_USER")),
-		RepositorioPassword: os.Getenv("REPOSITORIO_PASSWORD"),
-		NodeName:            strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_NODE_NAME")),
-		HostRootPath:        defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_HOST_ROOT"), defaultHostRootPath),
-		IncludeNamespaces:   parseCSV(os.Getenv("REPOSITORIO_K8S_INCLUDE_NAMESPACES")),
-		ExcludeNamespaces:   parseCSV(os.Getenv("REPOSITORIO_K8S_EXCLUDE_NAMESPACES")),
-		ResyncInterval:      defaultResyncInterval,
-		NodeScanInterval:    defaultNodeScanInterval,
+		ClusterName:             strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_CLUSTER_NAME")),
+		Environment:             defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_ENVIRONMENT"), defaultEnvironment),
+		RepositorioURL:          strings.TrimRight(strings.TrimSpace(os.Getenv("REPOSITORIO_API_URL")), "/"),
+		RepositorioUser:         strings.TrimSpace(os.Getenv("REPOSITORIO_USER")),
+		RepositorioPassword:     os.Getenv("REPOSITORIO_PASSWORD"),
+		RepositorioSessionToken: strings.TrimSpace(os.Getenv("REPOSITORIO_SESSION_TOKEN")),
+		Kubeconfig:              firstNonEmpty(os.Getenv("REPOSITORIO_K8S_KUBECONFIG"), os.Getenv("KUBECONFIG")),
+		OrphanPolicy:            strings.ToLower(defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_ORPHAN_POLICY"), defaultOrphanPolicy)),
+		DebounceInterval:        defaultDebounceInterval,
+		LeaseNamespace:          firstNonEmpty(os.Getenv("REPOSITORIO_K8S_LEASE_NAMESPACE"), os.Getenv("POD_NAMESPACE"), defaultLeaseNamespace),
+		LeaseName:               defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_LEASE_NAME"), defaultLeaseName),
+		LeaseIdentity:           firstNonEmpty(os.Getenv("REPOSITORIO_K8S_LEASE_IDENTITY"), os.Getenv("POD_NAME"), hostname),
+		NodeName:                strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_NODE_NAME")),
+		HostRootPath:            defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_HOST_ROOT"), defaultHostRootPath),
+		IncludeNamespaces:       parseCSV(os.Getenv("REPOSITORIO_K8S_INCLUDE_NAMESPACES")),
+		ExcludeNamespaces:       parseCSV(os.Getenv("REPOSITORIO_K8S_EXCLUDE_NAMESPACES")),
+		ResyncInterval:          defaultResyncInterval,
+		NodeScanInterval:        defaultNodeScanInterval,
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_RESYNC_INTERVAL")); raw != "" {
@@ -72,6 +93,22 @@ func LoadFromEnv() (Config, error) {
 		cfg.NodeScanInterval = d
 	}
 
+	if raw := strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_DEBOUNCE_INTERVAL")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("parse REPOSITORIO_K8S_DEBOUNCE_INTERVAL: %w", err)
+		}
+		cfg.DebounceInterval = d
+	}
+
+	if raw := strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_LEADER_ELECT")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("parse REPOSITORIO_K8S_LEADER_ELECT: %w", err)
+		}
+		cfg.LeaderElect = v
+	}
+
 	return cfg, nil
 }
 
@@ -88,6 +125,12 @@ func (c Config) Validate(mode Mode) error {
 	if c.NodeScanInterval <= 0 {
 		errs = append(errs, errors.New("REPOSITORIO_K8S_NODE_SCAN_INTERVAL must be positive"))
 	}
+	if c.DebounceInterval <= 0 {
+		errs = append(errs, errors.New("REPOSITORIO_K8S_DEBOUNCE_INTERVAL must be positive"))
+	}
+	if c.OrphanPolicy != "keep" && c.OrphanPolicy != "unassign" {
+		errs = append(errs, fmt.Errorf("REPOSITORIO_K8S_ORPHAN_POLICY must be \"keep\" or \"unassign\", got %q", c.OrphanPolicy))
+	}
 
 	switch mode {
 	case ModeController:
@@ -97,11 +140,18 @@ func (c Config) Validate(mode Mode) error {
 		if c.Environment == "" {
 			errs = append(errs, errors.New("REPOSITORIO_K8S_ENVIRONMENT is required"))
 		}
-		if c.RepositorioUser == "" {
-			errs = append(errs, errors.New("REPOSITORIO_USER is required"))
+		hasCreds := c.RepositorioUser != "" && c.RepositorioPassword != ""
+		hasToken := c.RepositorioSessionToken != ""
+		if !hasCreds && !hasToken {
+			errs = append(errs, errors.New("REPOSITORIO_USER and REPOSITORIO_PASSWORD, or REPOSITORIO_SESSION_TOKEN, are required"))
 		}
-		if c.RepositorioPassword == "" {
-			errs = append(errs, errors.New("REPOSITORIO_PASSWORD is required"))
+		if c.LeaderElect {
+			if c.LeaseNamespace == "" {
+				errs = append(errs, errors.New("REPOSITORIO_K8S_LEASE_NAMESPACE is required when leader election is enabled"))
+			}
+			if c.LeaseName == "" {
+				errs = append(errs, errors.New("REPOSITORIO_K8S_LEASE_NAME is required when leader election is enabled"))
+			}
 		}
 	case ModeAgent:
 		if c.NodeName == "" {
@@ -135,11 +185,16 @@ func validateHTTPURL(raw string) error {
 }
 
 func defaultIfEmpty(value, fallback string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" {
-		return fallback
+	return firstNonEmpty(value, fallback)
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			return trimmed
+		}
 	}
-	return trimmed
+	return ""
 }
 
 func parseCSV(raw string) []string {

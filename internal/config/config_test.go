@@ -2,6 +2,7 @@ package config
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -12,6 +13,17 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	t.Setenv("REPOSITORIO_API_URL", "")
 	t.Setenv("REPOSITORIO_USER", "")
 	t.Setenv("REPOSITORIO_PASSWORD", "")
+	t.Setenv("REPOSITORIO_SESSION_TOKEN", "")
+	t.Setenv("REPOSITORIO_K8S_KUBECONFIG", "")
+	t.Setenv("KUBECONFIG", "")
+	t.Setenv("REPOSITORIO_K8S_ORPHAN_POLICY", "")
+	t.Setenv("REPOSITORIO_K8S_DEBOUNCE_INTERVAL", "")
+	t.Setenv("REPOSITORIO_K8S_LEADER_ELECT", "")
+	t.Setenv("REPOSITORIO_K8S_LEASE_NAMESPACE", "")
+	t.Setenv("POD_NAMESPACE", "")
+	t.Setenv("REPOSITORIO_K8S_LEASE_NAME", "")
+	t.Setenv("REPOSITORIO_K8S_LEASE_IDENTITY", "")
+	t.Setenv("POD_NAME", "")
 	t.Setenv("REPOSITORIO_K8S_NODE_NAME", "")
 	t.Setenv("REPOSITORIO_K8S_HOST_ROOT", "")
 	t.Setenv("REPOSITORIO_K8S_INCLUDE_NAMESPACES", "")
@@ -36,6 +48,21 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	if cfg.NodeScanInterval != time.Hour {
 		t.Errorf("NodeScanInterval = %v, want %v", cfg.NodeScanInterval, time.Hour)
 	}
+	if cfg.DebounceInterval != 2*time.Second {
+		t.Errorf("DebounceInterval = %v, want 2s", cfg.DebounceInterval)
+	}
+	if cfg.OrphanPolicy != "keep" {
+		t.Errorf("OrphanPolicy = %q, want keep", cfg.OrphanPolicy)
+	}
+	if cfg.LeaderElect {
+		t.Errorf("LeaderElect = true, want false")
+	}
+	if cfg.LeaseNamespace != "default" {
+		t.Errorf("LeaseNamespace = %q, want default", cfg.LeaseNamespace)
+	}
+	if cfg.LeaseName != "repositorio-k8s-controller" {
+		t.Errorf("LeaseName = %q, want repositorio-k8s-controller", cfg.LeaseName)
+	}
 }
 
 func TestLoadFromEnvOverrides(t *testing.T) {
@@ -44,6 +71,14 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	t.Setenv("REPOSITORIO_API_URL", "https://repositorio.example.net/")
 	t.Setenv("REPOSITORIO_USER", "admin")
 	t.Setenv("REPOSITORIO_PASSWORD", "secret")
+	t.Setenv("REPOSITORIO_SESSION_TOKEN", strings.Repeat("a", 64))
+	t.Setenv("REPOSITORIO_K8S_KUBECONFIG", "/etc/kube/config")
+	t.Setenv("REPOSITORIO_K8S_ORPHAN_POLICY", "UNASSIGN")
+	t.Setenv("REPOSITORIO_K8S_DEBOUNCE_INTERVAL", "500ms")
+	t.Setenv("REPOSITORIO_K8S_LEADER_ELECT", "true")
+	t.Setenv("REPOSITORIO_K8S_LEASE_NAMESPACE", "repositorio-system")
+	t.Setenv("REPOSITORIO_K8S_LEASE_NAME", "custom-lease")
+	t.Setenv("REPOSITORIO_K8S_LEASE_IDENTITY", "ctrl-0")
 	t.Setenv("REPOSITORIO_K8S_NODE_NAME", "worker-01")
 	t.Setenv("REPOSITORIO_K8S_HOST_ROOT", "/mnt/host")
 	t.Setenv("REPOSITORIO_K8S_INCLUDE_NAMESPACES", " app-a , app-b , ")
@@ -62,6 +97,18 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	if cfg.RepositorioURL != "https://repositorio.example.net" {
 		t.Errorf("RepositorioURL = %q, want trailing slash trimmed", cfg.RepositorioURL)
 	}
+	if cfg.Kubeconfig != "/etc/kube/config" {
+		t.Errorf("Kubeconfig = %q, want /etc/kube/config", cfg.Kubeconfig)
+	}
+	if cfg.OrphanPolicy != "unassign" {
+		t.Errorf("OrphanPolicy = %q, want unassign", cfg.OrphanPolicy)
+	}
+	if cfg.DebounceInterval != 500*time.Millisecond {
+		t.Errorf("DebounceInterval = %v, want 500ms", cfg.DebounceInterval)
+	}
+	if !cfg.LeaderElect || cfg.LeaseNamespace != "repositorio-system" || cfg.LeaseName != "custom-lease" || cfg.LeaseIdentity != "ctrl-0" {
+		t.Errorf("unexpected leader election settings: %+v", cfg)
+	}
 	if !slices.Equal(cfg.IncludeNamespaces, []string{"app-a", "app-b"}) {
 		t.Errorf("IncludeNamespaces = %v, want [app-a app-b]", cfg.IncludeNamespaces)
 	}
@@ -76,20 +123,23 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	}
 }
 
-func TestLoadFromEnvInvalidDurations(t *testing.T) {
+func TestLoadFromEnvInvalidValues(t *testing.T) {
 	tests := []struct {
 		name   string
 		envKey string
+		value  string
 	}{
-		{name: "invalid resync interval", envKey: "REPOSITORIO_K8S_RESYNC_INTERVAL"},
-		{name: "invalid node scan interval", envKey: "REPOSITORIO_K8S_NODE_SCAN_INTERVAL"},
+		{name: "invalid resync interval", envKey: "REPOSITORIO_K8S_RESYNC_INTERVAL", value: "not-a-duration"},
+		{name: "invalid node scan interval", envKey: "REPOSITORIO_K8S_NODE_SCAN_INTERVAL", value: "not-a-duration"},
+		{name: "invalid debounce interval", envKey: "REPOSITORIO_K8S_DEBOUNCE_INTERVAL", value: "not-a-duration"},
+		{name: "invalid leader elect bool", envKey: "REPOSITORIO_K8S_LEADER_ELECT", value: "maybe"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv(tc.envKey, "not-a-duration")
+			t.Setenv(tc.envKey, tc.value)
 			if _, err := LoadFromEnv(); err == nil {
-				t.Fatalf("expected error for %s", tc.envKey)
+				t.Fatalf("expected error for %s=%q", tc.envKey, tc.value)
 			}
 		})
 	}
@@ -102,6 +152,8 @@ func TestConfigValidate(t *testing.T) {
 		RepositorioURL:      "http://127.0.0.1:3002",
 		RepositorioUser:     "admin",
 		RepositorioPassword: "secret",
+		OrphanPolicy:        "keep",
+		DebounceInterval:    2 * time.Second,
 		ResyncInterval:      5 * time.Minute,
 		NodeScanInterval:    time.Hour,
 	}
@@ -110,6 +162,8 @@ func TestConfigValidate(t *testing.T) {
 		RepositorioURL:   "https://repositorio.example.net",
 		NodeName:         "node-01",
 		HostRootPath:     "/host",
+		OrphanPolicy:     "keep",
+		DebounceInterval: 2 * time.Second,
 		ResyncInterval:   5 * time.Minute,
 		NodeScanInterval: time.Hour,
 	}
@@ -126,6 +180,16 @@ func TestConfigValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "valid controller with session token",
+			mode: ModeController,
+			mutate: func(c *Config) {
+				c.RepositorioUser = ""
+				c.RepositorioPassword = ""
+				c.RepositorioSessionToken = strings.Repeat("a", 64)
+			},
+			wantErr: false,
+		},
+		{
 			name:    "valid agent",
 			mode:    ModeAgent,
 			wantErr: false,
@@ -139,10 +203,36 @@ func TestConfigValidate(t *testing.T) {
 			wantErr: true,
 		},
 		{
-			name: "controller missing credentials",
+			name: "controller missing credentials and token",
 			mode: ModeController,
 			mutate: func(c *Config) {
 				c.RepositorioPassword = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid orphan policy",
+			mode: ModeController,
+			mutate: func(c *Config) {
+				c.OrphanPolicy = "delete"
+			},
+			wantErr: true,
+		},
+		{
+			name: "non-positive debounce interval",
+			mode: ModeController,
+			mutate: func(c *Config) {
+				c.DebounceInterval = 0
+			},
+			wantErr: true,
+		},
+		{
+			name: "leader election missing lease name",
+			mode: ModeController,
+			mutate: func(c *Config) {
+				c.LeaderElect = true
+				c.LeaseNamespace = "default"
+				c.LeaseName = ""
 			},
 			wantErr: true,
 		},
