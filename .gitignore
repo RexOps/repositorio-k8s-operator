@@ -1,0 +1,15 @@
+# Local devenv state and overrides
+/.devenv/
+/.direnv/
+/devenv.local.nix
+/devenv.local.yaml
+
+# Build and test artifacts
+/bin/
+*.out
+coverage.*
+
+# OS and editor files
+.DS_Store
+*.sw*
+*~
