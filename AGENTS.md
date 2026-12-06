@@ -17,7 +17,7 @@ Examples:
 
 ## Development Environment
 
-- All tools and dependencies (`go`, `golangci-lint`, `gopls`, `kubectl`, `kustomize`, `kind`, `trivy`) are managed via `devenv` (`devenv.nix`, `devenv.yaml`).
+- All tools and dependencies (`go`, `golangci-lint`, `gopls`, `kubectl`, `kustomize`, `helm`, `kind`, `trivy`) are managed via `devenv` (`devenv.nix`, `devenv.yaml`).
 - Run Go, linter, and Kubernetes commands through `devenv shell -- <command>`.
 - Run `devenv test` before committing changes to verify `go vet`, `go test`, and `golangci-lint`.
 
@@ -29,4 +29,5 @@ Examples:
 - `internal/sbom/` — native Syft CycloneDX SBOM generation interfaces and logic.
 - `internal/controller/` — Kubernetes cluster watch and service tree reconciliation.
 - `internal/agent/` — DaemonSet node agent for host OS and local container image SBOM collection.
+- `charts/repositorio-k8s/` — Helm chart for deploying the controller and node agent into Kubernetes.
 - `docs/architecture.md` — target architecture and implementation roadmap.

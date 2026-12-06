@@ -1,0 +1,21 @@
+repositorio-k8s has been installed in namespace {{ .Release.Namespace }}.
+
+Components:
+  - Controller Deployment: {{ if .Values.controller.enabled }}{{ include "repositorio-k8s.controller.fullname" . }}{{ else }}disabled{{ end }}
+  - Node Agent DaemonSet:  {{ if .Values.agent.enabled }}{{ include "repositorio-k8s.agent.fullname" . }}{{ else }}disabled{{ end }}
+
+Target Repositorio server:
+  - URL:     {{ .Values.repositorio.apiUrl }}
+  - Cluster: {{ .Values.repositorio.clusterName }}
+
+{{- if and (or .Values.controller.enabled .Values.agent.enabled) (not .Values.auth.tokenFile.enabled) (empty (include "repositorio-k8s.secretName" .)) }}
+
+WARNING: No Repositorio authentication Secret is configured!
+Create a Secret containing an infrastructure-scoped JWT API token and reference it via auth.existingSecret:
+
+  kubectl -n {{ .Release.Namespace }} create secret generic {{ include "repositorio-k8s.fullname" . }}-credentials \
+    --from-literal=REPOSITORIO_API_TOKEN="<jwt-token>"
+
+  helm upgrade {{ .Release.Name }} charts/repositorio-k8s -n {{ .Release.Namespace }} --reuse-values \
+    --set auth.existingSecret={{ include "repositorio-k8s.fullname" . }}-credentials
+{{- end }}

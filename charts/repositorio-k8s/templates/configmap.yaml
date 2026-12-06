@@ -1,0 +1,36 @@
+{{- if or .Values.controller.enabled .Values.agent.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "repositorio-k8s.configMapName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "repositorio-k8s.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+data:
+  REPOSITORIO_API_URL: {{ .Values.repositorio.apiUrl | quote }}
+  REPOSITORIO_K8S_CLUSTER_NAME: {{ .Values.repositorio.clusterName | quote }}
+  REPOSITORIO_K8S_ENVIRONMENT: {{ .Values.repositorio.environment | quote }}
+  REPOSITORIO_K8S_ORPHAN_POLICY: {{ .Values.repositorio.orphanPolicy | quote }}
+  {{- if .Values.repositorio.includeNamespaces }}
+  REPOSITORIO_K8S_INCLUDE_NAMESPACES: {{ join "," .Values.repositorio.includeNamespaces | quote }}
+  {{- end }}
+  {{- if .Values.repositorio.excludeNamespaces }}
+  REPOSITORIO_K8S_EXCLUDE_NAMESPACES: {{ join "," .Values.repositorio.excludeNamespaces | quote }}
+  {{- end }}
+  REPOSITORIO_K8S_RESYNC_INTERVAL: {{ .Values.repositorio.resyncInterval | quote }}
+  REPOSITORIO_K8S_DEBOUNCE_INTERVAL: {{ .Values.repositorio.debounceInterval | quote }}
+  REPOSITORIO_K8S_HEALTH_ADDR: {{ .Values.repositorio.healthAddr | quote }}
+  {{- if .Values.auth.tokenFile.enabled }}
+  REPOSITORIO_TOKEN_FILE: {{ include "repositorio-k8s.tokenFilePath" . | quote }}
+  {{- end }}
+  {{- if .Values.agent.enabled }}
+  REPOSITORIO_K8S_NODE_SCAN_INTERVAL: {{ .Values.agent.nodeScanInterval | quote }}
+  REPOSITORIO_K8S_IMAGE_SOURCE_SCHEME: {{ .Values.agent.imageSourceScheme | quote }}
+  REPOSITORIO_K8S_IMAGE_CACHE_SIZE: {{ .Values.agent.imageCacheSize | quote }}
+  REPOSITORIO_K8S_MISSING_RETRY_INTERVAL: {{ .Values.agent.missingRetryInterval | quote }}
+  {{- end }}
+{{- end }}

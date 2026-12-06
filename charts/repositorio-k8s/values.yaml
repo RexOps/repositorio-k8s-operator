@@ -1,0 +1,281 @@
+# Default values for repositorio-k8s.
+
+# -- Override the chart name.
+nameOverride: ""
+# -- Override the full resource name prefix.
+fullnameOverride: ""
+
+# -- Additional labels applied to all chart resources (not included in immutable selectors).
+commonLabels: {}
+# -- Additional annotations applied to all chart resources.
+commonAnnotations: {}
+
+image:
+  # -- Container image repository.
+  repository: ghcr.io/rexops/repositorio-k8s
+  # -- Container image tag (overrides .Chart.AppVersion).
+  tag: "latest"
+  # -- Optional container image digest (takes precedence over tag when set).
+  digest: ""
+  # -- Image pull policy.
+  pullPolicy: IfNotPresent
+
+# -- Optional list of imagePullSecrets for private container registries.
+imagePullSecrets: []
+
+rbac:
+  # -- Create ClusterRole, ClusterRoleBinding, Role, and RoleBinding resources.
+  create: true
+
+repositorio:
+  # -- Base URL of the Repositorio server (for example https://repositorio.example.net).
+  apiUrl: "https://repositorio.example.net"
+  # -- Cluster name mapped to the top-level Repositorio Service Tree group.
+  clusterName: "k8s-prod"
+  # -- Environment label assigned to compute node system entries.
+  environment: "Produktion"
+  # -- How removed workloads and nodes are handled (keep, unassign, or delete).
+  orphanPolicy: "delete"
+  # -- Optional namespace allowlist. Empty watches all non-excluded namespaces.
+  includeNamespaces: []
+  # -- Optional namespace denylist.
+  excludeNamespaces:
+    - kube-system
+    - kube-public
+    - kube-node-lease
+  # -- Informer resync and periodic reconciliation interval.
+  resyncInterval: "5m"
+  # -- Coalescing window for bursty Kubernetes events.
+  debounceInterval: "2s"
+  # -- Listen address for /healthz and /readyz HTTP probes ("disabled" to turn off).
+  healthAddr: ":8081"
+
+auth:
+  # -- Name of a pre-existing Secret containing REPOSITORIO_API_TOKEN,
+  # REPOSITORIO_SESSION_TOKEN, or REPOSITORIO_USER + REPOSITORIO_PASSWORD.
+  existingSecret: ""
+  # -- Inline infrastructure-scoped JWT API token (creates a chart-managed Secret when existingSecret is empty).
+  apiToken: ""
+  # -- Inline 64-hex session token (creates a chart-managed Secret when existingSecret is empty).
+  sessionToken: ""
+  # -- Inline Repositorio admin username (used together with password).
+  user: ""
+  # -- Inline Repositorio admin password (used together with user).
+  password: ""
+
+  tokenFile:
+    # -- Enable rotatable token file mode (sets REPOSITORIO_TOKEN_FILE instead of envFrom secretRef).
+    enabled: false
+    # -- Optional Secret mounted as a read-only file; falls back to auth.existingSecret if empty.
+    # Leave both empty when mounting the token via extraVolumes (e.g. CSI Secrets Store or Vault Agent).
+    secretName: ""
+    # -- Key inside the mounted Secret containing the bearer/JWT token.
+    secretKey: "token"
+    # -- Directory where the token Secret is mounted.
+    mountPath: "/var/run/secrets/repositorio"
+    # -- Optional explicit override for REPOSITORIO_TOKEN_FILE (defaults to <mountPath>/<secretKey>).
+    path: ""
+
+# -- Additional environment variables injected into both controller and agent containers.
+extraEnv: []
+# -- Additional volumes attached to both controller and agent pods.
+extraVolumes: []
+# -- Additional volumeMounts attached to both controller and agent containers.
+extraVolumeMounts: []
+
+controller:
+  # -- Deploy the central Kubernetes controller Deployment.
+  enabled: true
+  # -- Number of controller replicas (leader election should be enabled when replicas > 1).
+  replicas: 1
+  # -- Deployment update strategy override.
+  strategy: {}
+
+  leaderElection:
+    # -- Enable coordination.k8s.io/v1 Lease-based leader election.
+    enabled: true
+    # -- Lease object name (defaults to <fullname>-controller).
+    leaseName: ""
+    # -- Lease namespace (defaults to the pod namespace via Downward API).
+    leaseNamespace: ""
+
+  serviceAccount:
+    # -- Create a ServiceAccount for the controller.
+    create: true
+    # -- Override ServiceAccount name (used when create is false or to customize the name).
+    name: ""
+    # -- Annotations added to the controller ServiceAccount.
+    annotations: {}
+    # -- Automount the Kubernetes API token into controller pods.
+    automountServiceAccountToken: true
+
+  # -- Annotations added to controller pods.
+  podAnnotations: {}
+  # -- Labels added to controller pods.
+  podLabels: {}
+  # -- PriorityClassName for controller pods.
+  priorityClassName: ""
+
+  # -- Pod-level security context for the controller.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+
+  # -- Container-level security context for the controller.
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
+
+  livenessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 15
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  readinessProbe:
+    initialDelaySeconds: 2
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  # -- Resource requests and limits for the controller container.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+  # -- Node selector for controller pods.
+  nodeSelector: {}
+  # -- Tolerations for controller pods.
+  tolerations: []
+  # -- Affinity rules for controller pods.
+  affinity: {}
+  # -- Topology spread constraints for controller pods.
+  topologySpreadConstraints: []
+
+  podDisruptionBudget:
+    # -- Create a PodDisruptionBudget for the controller Deployment.
+    enabled: false
+    # -- Minimum available pods during disruptions (set to null when using maxUnavailable).
+    minAvailable: 1
+    # -- Maximum unavailable pods during disruptions.
+    maxUnavailable: null
+
+  # -- Additional environment variables for the controller container.
+  extraEnv: []
+  # -- Additional volumes for controller pods.
+  extraVolumes: []
+  # -- Additional volumeMounts for the controller container.
+  extraVolumeMounts: []
+
+agent:
+  # -- Deploy the per-node SBOM collector DaemonSet.
+  enabled: true
+  # -- DaemonSet update strategy override.
+  updateStrategy: {}
+  # -- Periodic host OS SBOM scan interval.
+  nodeScanInterval: "1h"
+  # -- Default Syft image pull source (containerd, docker, or registry).
+  imageSourceScheme: "containerd"
+  # -- Maximum number of image SBOMs cached in memory per agent.
+  imageCacheSize: 256
+  # -- Initial retry delay when target Service Tree nodes are not created yet.
+  missingRetryInterval: "10s"
+
+  hostRoot:
+    # -- Mount the host root filesystem read-only for host OS SBOM generation.
+    enabled: true
+    # -- Host path to mount into the agent container.
+    hostPath: "/"
+    # -- Mount path inside the agent container (REPOSITORIO_K8S_HOST_ROOT).
+    mountPath: "/host"
+
+  runtimeSocket:
+    # -- Mount the local container runtime socket into the agent container.
+    enabled: true
+    # -- Host path of the container runtime socket (e.g. /run/k3s/containerd/containerd.sock for k3s).
+    hostPath: "/run/containerd/containerd.sock"
+    # -- Mount path inside the agent container.
+    mountPath: "/run/containerd/containerd.sock"
+    # -- Kubernetes hostPath volume type for the runtime socket.
+    type: "Socket"
+    # -- containerd namespace used when imageSourceScheme is containerd.
+    containerdNamespace: "k8s.io"
+
+  tmpDir:
+    # -- Optional size limit for the /tmp emptyDir volume (e.g. 512Mi).
+    sizeLimit: ""
+
+  serviceAccount:
+    # -- Create a ServiceAccount for the agent.
+    create: true
+    # -- Override ServiceAccount name (used when create is false or to customize the name).
+    name: ""
+    # -- Annotations added to the agent ServiceAccount.
+    annotations: {}
+    # -- Automount the Kubernetes API token into agent pods.
+    automountServiceAccountToken: true
+
+  # -- Annotations added to agent pods.
+  podAnnotations: {}
+  # -- Labels added to agent pods.
+  podLabels: {}
+  # -- PriorityClassName for agent pods.
+  priorityClassName: ""
+
+  # -- Pod-level security context for the agent.
+  podSecurityContext: {}
+
+  # -- Container-level security context for the agent.
+  securityContext:
+    runAsUser: 0
+    readOnlyRootFilesystem: true
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+
+  livenessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 15
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  readinessProbe:
+    initialDelaySeconds: 2
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+  # -- Resource requests and limits for the agent container.
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+  # -- Node selector for agent pods.
+  nodeSelector: {}
+  # -- Tolerations for agent pods (runs on all nodes including control-plane by default).
+  tolerations:
+    - operator: Exists
+  # -- Affinity rules for agent pods.
+  affinity: {}
+
+  # -- Additional environment variables for the agent container.
+  extraEnv: []
+  # -- Additional volumes for agent pods.
+  extraVolumes: []
+  # -- Additional volumeMounts for the agent container.
+  extraVolumeMounts: []

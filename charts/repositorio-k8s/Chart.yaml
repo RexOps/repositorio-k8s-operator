@@ -1,0 +1,22 @@
+apiVersion: v2
+name: repositorio-k8s
+description: Kubernetes controller and node agent that synchronize cluster topology and SBOMs into Repositorio
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.24.0-0"
+keywords:
+  - kubernetes
+  - sbom
+  - syft
+  - cyclonedx
+  - vulnerability-scanning
+  - repositorio
+home: https://github.com/rexops/repositorio-k8s
+sources:
+  - https://github.com/rexops/repositorio-k8s
+maintainers:
+  - name: Jan Gehring
+    email: jan@dunkel.tech
+annotations:
+  artifacthub.io/license: Apache-2.0

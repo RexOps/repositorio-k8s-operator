@@ -1,0 +1,172 @@
+{{- if .Values.controller.enabled }}
+{{- $tokenSecret := include "repositorio-k8s.tokenFileSecretName" . -}}
+{{- $hasManagedSecret := eq (include "repositorio-k8s.hasManagedSecret" .) "true" -}}
+{{- $useEnvFromSecret := eq (include "repositorio-k8s.useEnvFromSecret" .) "true" -}}
+{{- $healthEnabled := eq (include "repositorio-k8s.healthEnabled" .) "true" -}}
+{{- $healthPort := include "repositorio-k8s.healthPort" . | int -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "repositorio-k8s.controller.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "repositorio-k8s.controller.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  replicas: {{ .Values.controller.replicas }}
+  {{- with .Values.controller.strategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "repositorio-k8s.controller.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "repositorio-k8s.controller.selectorLabels" . | nindent 8 }}
+        {{- with .Values.commonLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.controller.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if $hasManagedSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.commonAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.controller.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "repositorio-k8s.controller.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.controller.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: controller
+          image: {{ include "repositorio-k8s.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - controller
+          envFrom:
+            - configMapRef:
+                name: {{ include "repositorio-k8s.configMapName" . }}
+            {{- if $useEnvFromSecret }}
+            - secretRef:
+                name: {{ include "repositorio-k8s.secretName" . }}
+            {{- end }}
+          env:
+            - name: REPOSITORIO_K8S_LEADER_ELECT
+              value: {{ .Values.controller.leaderElection.enabled | quote }}
+            {{- if .Values.controller.leaderElection.enabled }}
+            - name: REPOSITORIO_K8S_LEASE_NAME
+              value: {{ .Values.controller.leaderElection.leaseName | default (include "repositorio-k8s.controller.fullname" .) | quote }}
+            {{- if .Values.controller.leaderElection.leaseNamespace }}
+            - name: REPOSITORIO_K8S_LEASE_NAMESPACE
+              value: {{ .Values.controller.leaderElection.leaseNamespace | quote }}
+            {{- end }}
+            {{- end }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- with .Values.controller.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if $healthEnabled }}
+          ports:
+            - name: health
+              containerPort: {{ $healthPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            {{- with .Values.controller.livenessProbe }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            {{- with .Values.controller.readinessProbe }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          {{- with .Values.controller.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if or $tokenSecret .Values.extraVolumeMounts .Values.controller.extraVolumeMounts }}
+          volumeMounts:
+            {{- if $tokenSecret }}
+            - name: repositorio-token
+              mountPath: {{ .Values.auth.tokenFile.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- with .Values.controller.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          {{- with .Values.controller.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- if or $tokenSecret .Values.extraVolumes .Values.controller.extraVolumes }}
+      volumes:
+        {{- if $tokenSecret }}
+        - name: repositorio-token
+          secret:
+            secretName: {{ $tokenSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.controller.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+      {{- with .Values.controller.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.controller.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

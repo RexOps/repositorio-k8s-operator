@@ -1,0 +1,192 @@
+{{- if .Values.agent.enabled }}
+{{- $tokenSecret := include "repositorio-k8s.tokenFileSecretName" . -}}
+{{- $hasManagedSecret := eq (include "repositorio-k8s.hasManagedSecret" .) "true" -}}
+{{- $useEnvFromSecret := eq (include "repositorio-k8s.useEnvFromSecret" .) "true" -}}
+{{- $healthEnabled := eq (include "repositorio-k8s.healthEnabled" .) "true" -}}
+{{- $healthPort := include "repositorio-k8s.healthPort" . | int -}}
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "repositorio-k8s.agent.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "repositorio-k8s.agent.labels" . | nindent 4 }}
+  {{- with .Values.commonAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.agent.updateStrategy }}
+  updateStrategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "repositorio-k8s.agent.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "repositorio-k8s.agent.selectorLabels" . | nindent 8 }}
+        {{- with .Values.commonLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.agent.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if $hasManagedSecret }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.commonAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.agent.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "repositorio-k8s.agent.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.agent.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: agent
+          image: {{ include "repositorio-k8s.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - agent
+          envFrom:
+            - configMapRef:
+                name: {{ include "repositorio-k8s.configMapName" . }}
+            {{- if $useEnvFromSecret }}
+            - secretRef:
+                name: {{ include "repositorio-k8s.secretName" . }}
+            {{- end }}
+          env:
+            - name: REPOSITORIO_K8S_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: REPOSITORIO_K8S_HOST_ROOT
+              value: {{ .Values.agent.hostRoot.mountPath | quote }}
+            {{- if and .Values.agent.runtimeSocket.enabled (eq .Values.agent.imageSourceScheme "containerd") }}
+            - name: CONTAINERD_ADDRESS
+              value: {{ .Values.agent.runtimeSocket.mountPath | quote }}
+            - name: CONTAINERD_NAMESPACE
+              value: {{ .Values.agent.runtimeSocket.containerdNamespace | quote }}
+            {{- else if and .Values.agent.runtimeSocket.enabled (eq .Values.agent.imageSourceScheme "docker") }}
+            - name: DOCKER_HOST
+              value: {{ printf "unix://%s" .Values.agent.runtimeSocket.mountPath | quote }}
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- with .Values.agent.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- if $healthEnabled }}
+          ports:
+            - name: health
+              containerPort: {{ $healthPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            {{- with .Values.agent.livenessProbe }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            {{- with .Values.agent.readinessProbe }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          {{- with .Values.agent.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            {{- if .Values.agent.hostRoot.enabled }}
+            - name: host-root
+              mountPath: {{ .Values.agent.hostRoot.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.agent.runtimeSocket.enabled }}
+            - name: runtime-socket
+              mountPath: {{ .Values.agent.runtimeSocket.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if $tokenSecret }}
+            - name: repositorio-token
+              mountPath: {{ .Values.auth.tokenFile.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+            {{- with .Values.agent.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.agent.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        {{- if .Values.agent.hostRoot.enabled }}
+        - name: host-root
+          hostPath:
+            path: {{ .Values.agent.hostRoot.hostPath | quote }}
+            type: Directory
+        {{- end }}
+        {{- if .Values.agent.runtimeSocket.enabled }}
+        - name: runtime-socket
+          hostPath:
+            path: {{ .Values.agent.runtimeSocket.hostPath | quote }}
+            {{- if .Values.agent.runtimeSocket.type }}
+            type: {{ .Values.agent.runtimeSocket.type }}
+            {{- end }}
+        {{- end }}
+        - name: tmp
+          emptyDir:
+            {{- if .Values.agent.tmpDir.sizeLimit }}
+            sizeLimit: {{ .Values.agent.tmpDir.sizeLimit | quote }}
+            {{- else }} {}
+            {{- end }}
+        {{- if $tokenSecret }}
+        - name: repositorio-token
+          secret:
+            secretName: {{ $tokenSecret | quote }}
+            defaultMode: 0400
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- with .Values.agent.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with .Values.agent.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.agent.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
