@@ -172,6 +172,15 @@ func resolvePodImageCandidates(pod *corev1.Pod) map[string][]string {
 	}
 
 	for name, st := range statusByName {
+		if isSyntheticImportRef(st.ImageID) {
+			addCandidate(name, st.Image)
+			addCandidate(name, specImages[name])
+			if stripped, ok := stripDefaultLibraryPrefix(st.ImageID); ok {
+				addCandidate(name, stripped)
+			}
+			addCandidate(name, st.ImageID)
+			continue
+		}
 		addCandidate(name, st.ImageID)
 		addCandidate(name, st.Image)
 	}
@@ -179,4 +188,17 @@ func resolvePodImageCandidates(pod *corev1.Pod) map[string][]string {
 		addCandidate(name, img)
 	}
 	return candidates
+}
+
+func isSyntheticImportRef(ref string) bool {
+	trimmed := strings.TrimSpace(ref)
+	trimmed = strings.TrimPrefix(trimmed, "containerd://")
+	trimmed = strings.TrimPrefix(trimmed, "docker.io/library/")
+	return strings.HasPrefix(trimmed, "import-")
+}
+
+func stripDefaultLibraryPrefix(ref string) (string, bool) {
+	trimmed := strings.TrimSpace(ref)
+	stripped := strings.TrimPrefix(trimmed, "docker.io/library/")
+	return stripped, stripped != trimmed && stripped != ""
 }

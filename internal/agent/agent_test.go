@@ -207,21 +207,42 @@ func TestExtractNodeContainers(t *testing.T) {
 			},
 			Status: corev1.PodStatus{Phase: corev1.PodRunning},
 		},
+		{
+			ObjectMeta: metav1.ObjectMeta{Name: "kind-imported", Namespace: "prod"},
+			Spec: corev1.PodSpec{
+				NodeName:   "node-a",
+				Containers: []corev1.Container{{Name: "web", Image: "nginx:1.27-alpine"}},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{
+					{
+						Name:    "web",
+						Image:   "docker.io/library/nginx:1.27-alpine",
+						ImageID: "docker.io/library/import-2026-12-06@sha256:deadbeef",
+					},
+				},
+			},
+		},
 	}
 
 	got := ExtractNodeContainers(pods, "node-a", filter)
-	if len(got) != 3 {
-		t.Fatalf("len(ExtractNodeContainers) = %d, want 3: %+v", len(got), got)
+	if len(got) != 4 {
+		t.Fatalf("len(ExtractNodeContainers) = %d, want 4: %+v", len(got), got)
 	}
 
-	if got[0].ServiceName != "prod/single-1" || got[0].ImageRef != "worker:v2" || len(got[0].FallbackImageRefs) != 0 {
-		t.Errorf("got[0] = %+v, want prod/single-1 with worker:v2 and no fallbacks", got[0])
+	if got[0].ServiceName != "prod/kind-imported" || got[0].ImageRef != "docker.io/library/nginx:1.27-alpine" ||
+		!slices.Equal(got[0].FallbackImageRefs, []string{"nginx:1.27-alpine", "import-2026-12-06@sha256:deadbeef", "docker.io/library/import-2026-12-06@sha256:deadbeef"}) {
+		t.Errorf("got[0] = %+v, want prod/kind-imported with status.Image primary and stripped/original import fallbacks", got[0])
 	}
-	if got[1].ServiceName != "prod/web-1/app" || got[1].ImageRef != "containerd://sha256:app123" || !slices.Equal(got[1].FallbackImageRefs, []string{"nginx:1.27"}) {
-		t.Errorf("got[1] = %+v, want prod/web-1/app with ImageID and nginx:1.27 fallback", got[1])
+	if got[1].ServiceName != "prod/single-1" || got[1].ImageRef != "worker:v2" || len(got[1].FallbackImageRefs) != 0 {
+		t.Errorf("got[1] = %+v, want prod/single-1 with worker:v2 and no fallbacks", got[1])
 	}
-	if got[2].ServiceName != "prod/web-1/sidecar" || got[2].ImageRef != "containerd://sha256:sidecar456" || !slices.Equal(got[2].FallbackImageRefs, []string{"envoy:1.30"}) {
-		t.Errorf("got[2] = %+v, want prod/web-1/sidecar with ImageID and envoy:1.30 fallback", got[2])
+	if got[2].ServiceName != "prod/web-1/app" || got[2].ImageRef != "containerd://sha256:app123" || !slices.Equal(got[2].FallbackImageRefs, []string{"nginx:1.27"}) {
+		t.Errorf("got[2] = %+v, want prod/web-1/app with ImageID and nginx:1.27 fallback", got[2])
+	}
+	if got[3].ServiceName != "prod/web-1/sidecar" || got[3].ImageRef != "containerd://sha256:sidecar456" || !slices.Equal(got[3].FallbackImageRefs, []string{"envoy:1.30"}) {
+		t.Errorf("got[3] = %+v, want prod/web-1/sidecar with ImageID and envoy:1.30 fallback", got[3])
 	}
 }
 

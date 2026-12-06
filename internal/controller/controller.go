@@ -248,6 +248,9 @@ func (c *Controller) runWithLeaderElection(ctx context.Context) error {
 				close(stoppedLeading)
 			},
 			OnNewLeader: func(newLeader string) {
+				if newLeader != "" {
+					c.setReady(true)
+				}
 				if newLeader != identity {
 					c.logger.Info("leader elected", "leader", newLeader)
 				}
@@ -258,6 +261,7 @@ func (c *Controller) runWithLeaderElection(ctx context.Context) error {
 		return fmt.Errorf("create leader elector: %w", err)
 	}
 
+	defer c.setReady(false)
 	elector.Run(electCtx)
 	<-stoppedLeading
 

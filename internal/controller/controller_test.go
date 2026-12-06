@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -618,4 +621,75 @@ func TestControllerRestartMidRolloutPreservesNodeByExternalID(t *testing.T) {
 	if res2.Deleted != 0 {
 		t.Errorf("expected 0 deletions when externalId matched across restart, got %d", res2.Deleted)
 	}
+}
+
+func TestControllerStandbyMarksReadyWhenLeaderObserved(t *testing.T) {
+	t.Parallel()
+
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen() error = %v", err)
+	}
+	readyAddr := ln.Addr().String()
+	_ = ln.Close()
+
+	now := metav1.NowMicro()
+	holder := "other-controller-pod"
+	leaseDuration := int32(60)
+	lease := &coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "repositorio-k8s-controller",
+			Namespace: "repositorio-k8s",
+		},
+		Spec: coordinationv1.LeaseSpec{
+			HolderIdentity:       &holder,
+			LeaseDurationSeconds: &leaseDuration,
+			AcquireTime:          &now,
+			RenewTime:            &now,
+		},
+	}
+
+	kube := fake.NewClientset(lease)
+	repo := newThreadSafeFakeRepo()
+	cfg := testControllerConfig()
+	cfg.LeaderElect = true
+	cfg.LeaseName = "repositorio-k8s-controller"
+	cfg.LeaseNamespace = "repositorio-k8s"
+	cfg.LeaseIdentity = "standby-controller-pod"
+	cfg.HealthAddr = readyAddr
+
+	ctrl := New(cfg, discardLogger(), WithKubernetesClient(kube), WithRepositorioClient(repo))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ctrl.Run(ctx)
+	}()
+
+	httpClient := &http.Client{Timeout: 500 * time.Millisecond}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+readyAddr+"/readyz", nil)
+		if reqErr == nil {
+			resp, getErr := httpClient.Do(req)
+			if getErr == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					cancel()
+					if runErr := <-errCh; runErr != nil {
+						t.Fatalf("ctrl.Run() returned unexpected error: %v", runErr)
+					}
+					return
+				}
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	cancel()
+	if runErr := <-errCh; runErr != nil {
+		t.Logf("ctrl.Run() returned error: %v", runErr)
+	}
+	t.Fatalf("standby controller never reported /readyz 200 OK (addr=%q)", readyAddr)
 }

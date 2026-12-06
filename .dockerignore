@@ -1,0 +1,11 @@
+.devenv
+.direnv
+.git
+.gitignore
+deploy
+docs
+README.md
+AGENTS.md
+devenv.nix
+devenv.yaml
+devenv.lock

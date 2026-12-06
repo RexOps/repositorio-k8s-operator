@@ -63,3 +63,40 @@ kubectl -n repositorio-k8s create secret generic repositorio-k8s-credentials \
   --from-literal=REPOSITORIO_PASSWORD=change-me
 kubectl apply -k deploy/base
 ```
+
+## Local Testing with kind
+
+Build the local container image and load it into a 3-node `kind` cluster:
+
+```sh
+docker build -t repositorio-k8s:kind .
+devenv shell -- kind create cluster --name repositorio-e2e --config deploy/overlays/kind/kind-config.yaml
+devenv shell -- kind load docker-image repositorio-k8s:kind --name repositorio-e2e
+```
+
+Create the credentials secret, deploy the `kind` overlay and sample workload, and verify pods:
+
+```sh
+kubectl create namespace repositorio-k8s
+kubectl -n repositorio-k8s create secret generic repositorio-k8s-credentials \
+  --from-literal=REPOSITORIO_USER=admin \
+  --from-literal=REPOSITORIO_PASSWORD=change-me
+kubectl apply -k deploy/overlays/kind
+kubectl apply -f deploy/overlays/kind/sample-workload.yaml
+kubectl -n repositorio-k8s get pods -o wide
+```
+
+Verify dynamic Service Tree reconciliation (in-place rollout update, node migration, and orphan deletion):
+
+```sh
+kubectl -n demo rollout restart deployment/web
+kubectl cordon repositorio-e2e-worker && kubectl -n demo delete pod -l app=web
+kubectl uncordon repositorio-e2e-worker
+kubectl -n demo scale deployment/web --replicas=0
+```
+
+Clean up the local cluster:
+
+```sh
+devenv shell -- kind delete cluster --name repositorio-e2e
+```
