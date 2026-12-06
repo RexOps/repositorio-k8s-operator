@@ -28,6 +28,8 @@ const (
 	defaultOrphanPolicy     = "keep"
 	defaultLeaseNamespace   = "default"
 	defaultLeaseName        = "repositorio-k8s-controller"
+	defaultImageScheme      = "containerd"
+	defaultImageCacheSize   = 256
 )
 
 // Config holds settings shared by the controller and node agent.
@@ -47,6 +49,8 @@ type Config struct {
 	LeaseIdentity           string
 	NodeName                string
 	HostRootPath            string
+	ImageSourceScheme       string
+	ImageCacheSize          int
 	IncludeNamespaces       []string
 	ExcludeNamespaces       []string
 	ResyncInterval          time.Duration
@@ -71,6 +75,8 @@ func LoadFromEnv() (Config, error) {
 		LeaseIdentity:           firstNonEmpty(os.Getenv("REPOSITORIO_K8S_LEASE_IDENTITY"), os.Getenv("POD_NAME"), hostname),
 		NodeName:                strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_NODE_NAME")),
 		HostRootPath:            defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_HOST_ROOT"), defaultHostRootPath),
+		ImageSourceScheme:       defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_IMAGE_SOURCE_SCHEME"), defaultImageScheme),
+		ImageCacheSize:          defaultImageCacheSize,
 		IncludeNamespaces:       parseCSV(os.Getenv("REPOSITORIO_K8S_INCLUDE_NAMESPACES")),
 		ExcludeNamespaces:       parseCSV(os.Getenv("REPOSITORIO_K8S_EXCLUDE_NAMESPACES")),
 		ResyncInterval:          defaultResyncInterval,
@@ -109,6 +115,14 @@ func LoadFromEnv() (Config, error) {
 		cfg.LeaderElect = v
 	}
 
+	if raw := strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_IMAGE_CACHE_SIZE")); raw != "" {
+		size, err := strconv.Atoi(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("parse REPOSITORIO_K8S_IMAGE_CACHE_SIZE: %w", err)
+		}
+		cfg.ImageCacheSize = size
+	}
+
 	return cfg, nil
 }
 
@@ -131,6 +145,12 @@ func (c Config) Validate(mode Mode) error {
 	if c.OrphanPolicy != "keep" && c.OrphanPolicy != "unassign" {
 		errs = append(errs, fmt.Errorf("REPOSITORIO_K8S_ORPHAN_POLICY must be \"keep\" or \"unassign\", got %q", c.OrphanPolicy))
 	}
+	if c.ImageCacheSize <= 0 {
+		errs = append(errs, errors.New("REPOSITORIO_K8S_IMAGE_CACHE_SIZE must be positive"))
+	}
+
+	hasCreds := c.RepositorioUser != "" && c.RepositorioPassword != ""
+	hasToken := c.RepositorioSessionToken != ""
 
 	switch mode {
 	case ModeController:
@@ -140,8 +160,6 @@ func (c Config) Validate(mode Mode) error {
 		if c.Environment == "" {
 			errs = append(errs, errors.New("REPOSITORIO_K8S_ENVIRONMENT is required"))
 		}
-		hasCreds := c.RepositorioUser != "" && c.RepositorioPassword != ""
-		hasToken := c.RepositorioSessionToken != ""
 		if !hasCreds && !hasToken {
 			errs = append(errs, errors.New("REPOSITORIO_USER and REPOSITORIO_PASSWORD, or REPOSITORIO_SESSION_TOKEN, are required"))
 		}
@@ -154,6 +172,12 @@ func (c Config) Validate(mode Mode) error {
 			}
 		}
 	case ModeAgent:
+		if c.ClusterName == "" {
+			errs = append(errs, errors.New("REPOSITORIO_K8S_CLUSTER_NAME is required"))
+		}
+		if !hasCreds && !hasToken {
+			errs = append(errs, errors.New("REPOSITORIO_USER and REPOSITORIO_PASSWORD, or REPOSITORIO_SESSION_TOKEN, are required"))
+		}
 		if c.NodeName == "" {
 			errs = append(errs, errors.New("REPOSITORIO_K8S_NODE_NAME is required"))
 		}

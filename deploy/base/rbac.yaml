@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: repositorio-k8s-controller
+  namespace: repositorio-k8s
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: repositorio-k8s-agent
+  namespace: repositorio-k8s
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: repositorio-k8s-controller
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: repositorio-k8s-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: repositorio-k8s-controller
+subjects:
+  - kind: ServiceAccount
+    name: repositorio-k8s-controller
+    namespace: repositorio-k8s
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: repositorio-k8s-controller-leader-election
+  namespace: repositorio-k8s
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: repositorio-k8s-controller-leader-election
+  namespace: repositorio-k8s
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: repositorio-k8s-controller-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: repositorio-k8s-controller
+    namespace: repositorio-k8s
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: repositorio-k8s-agent
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: repositorio-k8s-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: repositorio-k8s-agent
+subjects:
+  - kind: ServiceAccount
+    name: repositorio-k8s-agent
+    namespace: repositorio-k8s

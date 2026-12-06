@@ -1,0 +1,63 @@
+# repositorio-k8s
+
+Kubernetes controller and node agent that continuously synchronize cluster topology, host OS SBOMs, and container image SBOMs into Repositorio's Service Tree for vulnerability scanning.
+
+## Architecture
+
+`repositorio-k8s` compiles into a single static Go binary with two runtime modes and requires no Custom Resource Definitions (CRDs):
+
+- **Controller (`repositorio-k8s controller`)**: Runs as a central `Deployment` with optional `Lease`-based leader election. It watches Kubernetes `Node`, `Pod`, and `ReplicaSet` resources in real time and reconciles Repositorio's `group` (cluster) -> `system` (compute node) -> `service` (pod/container) hierarchy, updating existing nodes in place across pod migrations and deployment rollouts.
+- **Node Agent (`repositorio-k8s agent`)**: Runs as a `DaemonSet` on every compute node (including control-plane nodes). It uses Syft as an embedded Go library (`github.com/anchore/syft`) to generate deterministic CycloneDX JSON SBOMs for both the host root filesystem (`/host` read-only) and locally running container images, deduplicating uploads by SHA-256 digest.
+
+See [docs/architecture.md](docs/architecture.md) for full design details.
+
+## Development
+
+All tools (`go`, `golangci-lint`, `gopls`, `kubectl`, `kustomize`, `kind`, `trivy`) are managed with [devenv](https://devenv.sh/).
+
+```sh
+devenv shell -- go build ./cmd/repositorio-k8s
+devenv shell -- go test -race ./...
+devenv test
+devenv shell -- kustomize build deploy/base
+```
+
+## Configuration
+
+| Variable | Mode | Default | Description |
+| --- | --- | --- | --- |
+| `REPOSITORIO_API_URL` | Both | — | Base URL of the Repositorio server (for example `https://repositorio.example.net`). |
+| `REPOSITORIO_USER` | Both | — | Repositorio admin username (alternative to `REPOSITORIO_SESSION_TOKEN`). |
+| `REPOSITORIO_PASSWORD` | Both | — | Repositorio admin password. |
+| `REPOSITORIO_SESSION_TOKEN` | Both | — | Existing 64-hex Repositorio session token (alternative to username/password). |
+| `REPOSITORIO_K8S_CLUSTER_NAME` | Both | — | Cluster name mapped to the top-level Service Tree `group`. |
+| `REPOSITORIO_K8S_ENVIRONMENT` | Controller | `Produktion` | Environment label assigned to compute node `system` entries. |
+| `REPOSITORIO_K8S_ORPHAN_POLICY` | Controller | `keep` | How to handle stopped workloads (`keep` or `unassign`). |
+| `REPOSITORIO_K8S_INCLUDE_NAMESPACES` | Both | — | Optional comma-separated namespace allowlist. |
+| `REPOSITORIO_K8S_EXCLUDE_NAMESPACES` | Both | — | Optional comma-separated namespace denylist. |
+| `REPOSITORIO_K8S_RESYNC_INTERVAL` | Both | `5m` | Informer resync and periodic reconciliation interval. |
+| `REPOSITORIO_K8S_DEBOUNCE_INTERVAL` | Both | `2s` | Coalescing window for bursty Kubernetes events. |
+| `REPOSITORIO_K8S_LEADER_ELECT` | Controller | `false` | Enable `coordination.k8s.io/v1` `Lease` leader election. |
+| `REPOSITORIO_K8S_NODE_NAME` | Agent | — | Compute node name (populated via Downward API `spec.nodeName`). |
+| `REPOSITORIO_K8S_HOST_ROOT` | Agent | `/host` | Host root filesystem mount path scanned by the agent. |
+| `REPOSITORIO_K8S_NODE_SCAN_INTERVAL` | Agent | `1h` | Periodic host OS SBOM scan interval. |
+| `REPOSITORIO_K8S_IMAGE_SOURCE_SCHEME` | Agent | `containerd` | Default Syft image pull source (`containerd`, `docker`, `registry`). |
+| `REPOSITORIO_K8S_IMAGE_CACHE_SIZE` | Agent | `256` | Maximum number of image SBOMs cached in memory per agent. |
+
+## Build and Deploy
+
+Build the container image:
+
+```sh
+docker build -t ghcr.io/rexops/repositorio-k8s:latest .
+```
+
+Create the credentials secret (see [deploy/base/secret.example.yaml](deploy/base/secret.example.yaml)) and apply the Kustomize manifests after updating [deploy/base/configmap.yaml](deploy/base/configmap.yaml):
+
+```sh
+kubectl create namespace repositorio-k8s
+kubectl -n repositorio-k8s create secret generic repositorio-k8s-credentials \
+  --from-literal=REPOSITORIO_USER=admin \
+  --from-literal=REPOSITORIO_PASSWORD=change-me
+kubectl apply -k deploy/base
+```

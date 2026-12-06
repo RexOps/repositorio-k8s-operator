@@ -26,6 +26,8 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	t.Setenv("POD_NAME", "")
 	t.Setenv("REPOSITORIO_K8S_NODE_NAME", "")
 	t.Setenv("REPOSITORIO_K8S_HOST_ROOT", "")
+	t.Setenv("REPOSITORIO_K8S_IMAGE_SOURCE_SCHEME", "")
+	t.Setenv("REPOSITORIO_K8S_IMAGE_CACHE_SIZE", "")
 	t.Setenv("REPOSITORIO_K8S_INCLUDE_NAMESPACES", "")
 	t.Setenv("REPOSITORIO_K8S_EXCLUDE_NAMESPACES", "")
 	t.Setenv("REPOSITORIO_K8S_RESYNC_INTERVAL", "")
@@ -63,6 +65,12 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	if cfg.LeaseName != "repositorio-k8s-controller" {
 		t.Errorf("LeaseName = %q, want repositorio-k8s-controller", cfg.LeaseName)
 	}
+	if cfg.ImageSourceScheme != "containerd" {
+		t.Errorf("ImageSourceScheme = %q, want containerd", cfg.ImageSourceScheme)
+	}
+	if cfg.ImageCacheSize != 256 {
+		t.Errorf("ImageCacheSize = %d, want 256", cfg.ImageCacheSize)
+	}
 }
 
 func TestLoadFromEnvOverrides(t *testing.T) {
@@ -81,6 +89,8 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	t.Setenv("REPOSITORIO_K8S_LEASE_IDENTITY", "ctrl-0")
 	t.Setenv("REPOSITORIO_K8S_NODE_NAME", "worker-01")
 	t.Setenv("REPOSITORIO_K8S_HOST_ROOT", "/mnt/host")
+	t.Setenv("REPOSITORIO_K8S_IMAGE_SOURCE_SCHEME", "docker")
+	t.Setenv("REPOSITORIO_K8S_IMAGE_CACHE_SIZE", "512")
 	t.Setenv("REPOSITORIO_K8S_INCLUDE_NAMESPACES", " app-a , app-b , ")
 	t.Setenv("REPOSITORIO_K8S_EXCLUDE_NAMESPACES", "kube-system,kube-public")
 	t.Setenv("REPOSITORIO_K8S_RESYNC_INTERVAL", "2m")
@@ -121,6 +131,12 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	if cfg.NodeScanInterval != 30*time.Minute {
 		t.Errorf("NodeScanInterval = %v, want 30m", cfg.NodeScanInterval)
 	}
+	if cfg.ImageSourceScheme != "docker" {
+		t.Errorf("ImageSourceScheme = %q, want docker", cfg.ImageSourceScheme)
+	}
+	if cfg.ImageCacheSize != 512 {
+		t.Errorf("ImageCacheSize = %d, want 512", cfg.ImageCacheSize)
+	}
 }
 
 func TestLoadFromEnvInvalidValues(t *testing.T) {
@@ -133,6 +149,7 @@ func TestLoadFromEnvInvalidValues(t *testing.T) {
 		{name: "invalid node scan interval", envKey: "REPOSITORIO_K8S_NODE_SCAN_INTERVAL", value: "not-a-duration"},
 		{name: "invalid debounce interval", envKey: "REPOSITORIO_K8S_DEBOUNCE_INTERVAL", value: "not-a-duration"},
 		{name: "invalid leader elect bool", envKey: "REPOSITORIO_K8S_LEADER_ELECT", value: "maybe"},
+		{name: "invalid image cache size", envKey: "REPOSITORIO_K8S_IMAGE_CACHE_SIZE", value: "abc"},
 	}
 
 	for _, tc := range tests {
@@ -153,19 +170,26 @@ func TestConfigValidate(t *testing.T) {
 		RepositorioUser:     "admin",
 		RepositorioPassword: "secret",
 		OrphanPolicy:        "keep",
+		ImageSourceScheme:   "containerd",
+		ImageCacheSize:      256,
 		DebounceInterval:    2 * time.Second,
 		ResyncInterval:      5 * time.Minute,
 		NodeScanInterval:    time.Hour,
 	}
 
 	validAgent := Config{
-		RepositorioURL:   "https://repositorio.example.net",
-		NodeName:         "node-01",
-		HostRootPath:     "/host",
-		OrphanPolicy:     "keep",
-		DebounceInterval: 2 * time.Second,
-		ResyncInterval:   5 * time.Minute,
-		NodeScanInterval: time.Hour,
+		ClusterName:         "k8s-prod",
+		RepositorioURL:      "https://repositorio.example.net",
+		RepositorioUser:     "admin",
+		RepositorioPassword: "secret",
+		NodeName:            "node-01",
+		HostRootPath:        "/host",
+		OrphanPolicy:        "keep",
+		ImageSourceScheme:   "containerd",
+		ImageCacheSize:      256,
+		DebounceInterval:    2 * time.Second,
+		ResyncInterval:      5 * time.Minute,
+		NodeScanInterval:    time.Hour,
 	}
 
 	tests := []struct {
@@ -265,6 +289,30 @@ func TestConfigValidate(t *testing.T) {
 			mode: ModeAgent,
 			mutate: func(c *Config) {
 				c.HostRootPath = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "agent missing cluster name",
+			mode: ModeAgent,
+			mutate: func(c *Config) {
+				c.ClusterName = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "agent missing credentials and token",
+			mode: ModeAgent,
+			mutate: func(c *Config) {
+				c.RepositorioPassword = ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "non-positive image cache size",
+			mode: ModeAgent,
+			mutate: func(c *Config) {
+				c.ImageCacheSize = 0
 			},
 			wantErr: true,
 		},
