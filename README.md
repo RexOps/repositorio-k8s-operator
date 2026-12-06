@@ -43,6 +43,8 @@ devenv shell -- kustomize build deploy/base
 | `REPOSITORIO_K8S_NODE_SCAN_INTERVAL` | Agent | `1h` | Periodic host OS SBOM scan interval. |
 | `REPOSITORIO_K8S_IMAGE_SOURCE_SCHEME` | Agent | `containerd` | Default Syft image pull source (`containerd`, `docker`, `registry`). |
 | `REPOSITORIO_K8S_IMAGE_CACHE_SIZE` | Agent | `256` | Maximum number of image SBOMs cached in memory per agent. |
+| `REPOSITORIO_K8S_MISSING_RETRY_INTERVAL` | Agent | `10s` | Initial retry delay when target Service Tree nodes are not created yet. |
+| `REPOSITORIO_K8S_HEALTH_ADDR` | Both | `:8081` | Listen address for `/healthz` and `/readyz` HTTP probes (`disabled` to turn off). |
 
 ## Build and Deploy
 

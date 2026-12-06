@@ -42,6 +42,22 @@ spec:
               value: "/run/containerd/containerd.sock"
             - name: CONTAINERD_NAMESPACE
               value: "k8s.io"
+          ports:
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: health
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            initialDelaySeconds: 2
+            periodSeconds: 10
           securityContext:
             runAsUser: 0
             readOnlyRootFilesystem: true

@@ -28,8 +28,10 @@ const (
 	defaultOrphanPolicy     = "keep"
 	defaultLeaseNamespace   = "default"
 	defaultLeaseName        = "repositorio-k8s-controller"
-	defaultImageScheme      = "containerd"
-	defaultImageCacheSize   = 256
+	defaultImageScheme         = "containerd"
+	defaultImageCacheSize      = 256
+	defaultMissingRetryInterval = 10 * time.Second
+	defaultHealthAddr          = ":8081"
 )
 
 // Config holds settings shared by the controller and node agent.
@@ -55,6 +57,8 @@ type Config struct {
 	ExcludeNamespaces       []string
 	ResyncInterval          time.Duration
 	NodeScanInterval        time.Duration
+	MissingRetryInterval    time.Duration
+	HealthAddr              string
 }
 
 // LoadFromEnv reads configuration from REPOSITORIO_K8S_* and REPOSITORIO_* environment variables.
@@ -81,6 +85,8 @@ func LoadFromEnv() (Config, error) {
 		ExcludeNamespaces:       parseCSV(os.Getenv("REPOSITORIO_K8S_EXCLUDE_NAMESPACES")),
 		ResyncInterval:          defaultResyncInterval,
 		NodeScanInterval:        defaultNodeScanInterval,
+		MissingRetryInterval:    defaultMissingRetryInterval,
+		HealthAddr:              defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_HEALTH_ADDR"), defaultHealthAddr),
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_RESYNC_INTERVAL")); raw != "" {
@@ -123,6 +129,14 @@ func LoadFromEnv() (Config, error) {
 		cfg.ImageCacheSize = size
 	}
 
+	if raw := strings.TrimSpace(os.Getenv("REPOSITORIO_K8S_MISSING_RETRY_INTERVAL")); raw != "" {
+		d, err := time.ParseDuration(raw)
+		if err != nil {
+			return Config{}, fmt.Errorf("parse REPOSITORIO_K8S_MISSING_RETRY_INTERVAL: %w", err)
+		}
+		cfg.MissingRetryInterval = d
+	}
+
 	return cfg, nil
 }
 
@@ -141,6 +155,9 @@ func (c Config) Validate(mode Mode) error {
 	}
 	if c.DebounceInterval <= 0 {
 		errs = append(errs, errors.New("REPOSITORIO_K8S_DEBOUNCE_INTERVAL must be positive"))
+	}
+	if c.MissingRetryInterval <= 0 {
+		errs = append(errs, errors.New("REPOSITORIO_K8S_MISSING_RETRY_INTERVAL must be positive"))
 	}
 	if c.OrphanPolicy != "keep" && c.OrphanPolicy != "unassign" {
 		errs = append(errs, fmt.Errorf("REPOSITORIO_K8S_ORPHAN_POLICY must be \"keep\" or \"unassign\", got %q", c.OrphanPolicy))

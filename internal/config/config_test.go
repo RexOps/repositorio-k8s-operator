@@ -32,6 +32,8 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	t.Setenv("REPOSITORIO_K8S_EXCLUDE_NAMESPACES", "")
 	t.Setenv("REPOSITORIO_K8S_RESYNC_INTERVAL", "")
 	t.Setenv("REPOSITORIO_K8S_NODE_SCAN_INTERVAL", "")
+	t.Setenv("REPOSITORIO_K8S_MISSING_RETRY_INTERVAL", "")
+	t.Setenv("REPOSITORIO_K8S_HEALTH_ADDR", "")
 
 	cfg, err := LoadFromEnv()
 	if err != nil {
@@ -71,6 +73,12 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	if cfg.ImageCacheSize != 256 {
 		t.Errorf("ImageCacheSize = %d, want 256", cfg.ImageCacheSize)
 	}
+	if cfg.MissingRetryInterval != 10*time.Second {
+		t.Errorf("MissingRetryInterval = %v, want 10s", cfg.MissingRetryInterval)
+	}
+	if cfg.HealthAddr != ":8081" {
+		t.Errorf("HealthAddr = %q, want :8081", cfg.HealthAddr)
+	}
 }
 
 func TestLoadFromEnvOverrides(t *testing.T) {
@@ -95,6 +103,8 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	t.Setenv("REPOSITORIO_K8S_EXCLUDE_NAMESPACES", "kube-system,kube-public")
 	t.Setenv("REPOSITORIO_K8S_RESYNC_INTERVAL", "2m")
 	t.Setenv("REPOSITORIO_K8S_NODE_SCAN_INTERVAL", "30m")
+	t.Setenv("REPOSITORIO_K8S_MISSING_RETRY_INTERVAL", "15s")
+	t.Setenv("REPOSITORIO_K8S_HEALTH_ADDR", "127.0.0.1:9090")
 
 	cfg, err := LoadFromEnv()
 	if err != nil {
@@ -137,6 +147,12 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	if cfg.ImageCacheSize != 512 {
 		t.Errorf("ImageCacheSize = %d, want 512", cfg.ImageCacheSize)
 	}
+	if cfg.MissingRetryInterval != 15*time.Second {
+		t.Errorf("MissingRetryInterval = %v, want 15s", cfg.MissingRetryInterval)
+	}
+	if cfg.HealthAddr != "127.0.0.1:9090" {
+		t.Errorf("HealthAddr = %q, want 127.0.0.1:9090", cfg.HealthAddr)
+	}
 }
 
 func TestLoadFromEnvInvalidValues(t *testing.T) {
@@ -150,6 +166,7 @@ func TestLoadFromEnvInvalidValues(t *testing.T) {
 		{name: "invalid debounce interval", envKey: "REPOSITORIO_K8S_DEBOUNCE_INTERVAL", value: "not-a-duration"},
 		{name: "invalid leader elect bool", envKey: "REPOSITORIO_K8S_LEADER_ELECT", value: "maybe"},
 		{name: "invalid image cache size", envKey: "REPOSITORIO_K8S_IMAGE_CACHE_SIZE", value: "abc"},
+		{name: "invalid missing retry interval", envKey: "REPOSITORIO_K8S_MISSING_RETRY_INTERVAL", value: "not-a-duration"},
 	}
 
 	for _, tc := range tests {
@@ -172,24 +189,26 @@ func TestConfigValidate(t *testing.T) {
 		OrphanPolicy:        "keep",
 		ImageSourceScheme:   "containerd",
 		ImageCacheSize:      256,
-		DebounceInterval:    2 * time.Second,
-		ResyncInterval:      5 * time.Minute,
-		NodeScanInterval:    time.Hour,
+		DebounceInterval:     2 * time.Second,
+		ResyncInterval:       5 * time.Minute,
+		NodeScanInterval:     time.Hour,
+		MissingRetryInterval: 10 * time.Second,
 	}
 
 	validAgent := Config{
-		ClusterName:         "k8s-prod",
-		RepositorioURL:      "https://repositorio.example.net",
-		RepositorioUser:     "admin",
-		RepositorioPassword: "secret",
-		NodeName:            "node-01",
-		HostRootPath:        "/host",
-		OrphanPolicy:        "keep",
-		ImageSourceScheme:   "containerd",
-		ImageCacheSize:      256,
-		DebounceInterval:    2 * time.Second,
-		ResyncInterval:      5 * time.Minute,
-		NodeScanInterval:    time.Hour,
+		ClusterName:          "k8s-prod",
+		RepositorioURL:       "https://repositorio.example.net",
+		RepositorioUser:      "admin",
+		RepositorioPassword:  "secret",
+		NodeName:             "node-01",
+		HostRootPath:         "/host",
+		OrphanPolicy:         "keep",
+		ImageSourceScheme:    "containerd",
+		ImageCacheSize:       256,
+		DebounceInterval:     2 * time.Second,
+		ResyncInterval:       5 * time.Minute,
+		NodeScanInterval:     time.Hour,
+		MissingRetryInterval: 10 * time.Second,
 	}
 
 	tests := []struct {
@@ -313,6 +332,14 @@ func TestConfigValidate(t *testing.T) {
 			mode: ModeAgent,
 			mutate: func(c *Config) {
 				c.ImageCacheSize = 0
+			},
+			wantErr: true,
+		},
+		{
+			name: "non-positive missing retry interval",
+			mode: ModeAgent,
+			mutate: func(c *Config) {
+				c.MissingRetryInterval = 0
 			},
 			wantErr: true,
 		},

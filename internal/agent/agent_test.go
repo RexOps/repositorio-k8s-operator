@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -209,14 +210,14 @@ func TestExtractNodeContainers(t *testing.T) {
 		t.Fatalf("len(ExtractNodeContainers) = %d, want 3: %+v", len(got), got)
 	}
 
-	if got[0].ServiceName != "prod/single-1" || got[0].ImageRef != "worker:v2" {
-		t.Errorf("got[0] = %+v, want prod/single-1 with worker:v2", got[0])
+	if got[0].ServiceName != "prod/single-1" || got[0].ImageRef != "worker:v2" || len(got[0].FallbackImageRefs) != 0 {
+		t.Errorf("got[0] = %+v, want prod/single-1 with worker:v2 and no fallbacks", got[0])
 	}
-	if got[1].ServiceName != "prod/web-1/app" || got[1].ImageRef != "containerd://sha256:app123" {
-		t.Errorf("got[1] = %+v, want prod/web-1/app with ImageID", got[1])
+	if got[1].ServiceName != "prod/web-1/app" || got[1].ImageRef != "containerd://sha256:app123" || !slices.Equal(got[1].FallbackImageRefs, []string{"nginx:1.27"}) {
+		t.Errorf("got[1] = %+v, want prod/web-1/app with ImageID and nginx:1.27 fallback", got[1])
 	}
-	if got[2].ServiceName != "prod/web-1/sidecar" || got[2].ImageRef != "containerd://sha256:sidecar456" {
-		t.Errorf("got[2] = %+v, want prod/web-1/sidecar with ImageID", got[2])
+	if got[2].ServiceName != "prod/web-1/sidecar" || got[2].ImageRef != "containerd://sha256:sidecar456" || !slices.Equal(got[2].FallbackImageRefs, []string{"envoy:1.30"}) {
+		t.Errorf("got[2] = %+v, want prod/web-1/sidecar with ImageID and envoy:1.30 fallback", got[2])
 	}
 }
 
@@ -344,6 +345,179 @@ func TestAgentSyncHostAndPodsDeduplication(t *testing.T) {
 			t.Errorf("expected api-1 to be skipped on second sync, got %+v", podStats2)
 		}
 	})
+}
+
+func TestAgentImageFallback(t *testing.T) {
+	t.Parallel()
+
+	fallbackDoc := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"nginx"}]}`)
+	fallbackSum := sha256.Sum256(fallbackDoc)
+	fallbackSHA := hex.EncodeToString(fallbackSum[:])
+
+	kube := fake.NewClientset(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "prod"},
+		Spec: corev1.PodSpec{
+			NodeName:   "node-a",
+			Containers: []corev1.Container{{Name: "web", Image: "nginx:1.27"}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{
+				{Name: "web", Image: "nginx:1.27", ImageID: "containerd://sha256:unresolved"},
+			},
+		},
+	})
+
+	repo := &stubRepoClient{
+		overview: repositorio.Overview{
+			Nodes: []repositorio.Node{
+				{ID: "1", Kind: repositorio.NodeKindGroup, ParentID: nil, Name: "k8s-prod"},
+				{ID: "2", Kind: repositorio.NodeKindSystem, ParentID: strPtr("1"), Name: "node-a"},
+				{ID: "10", Kind: repositorio.NodeKindService, ParentID: strPtr("2"), Name: "prod/web-1"},
+			},
+		},
+	}
+
+	gen := &stubSBOMGen{
+		imageErr: map[string]error{
+			"containerd://sha256:unresolved": errors.New("not found in containerd store"),
+		},
+		imageRes: map[string]sbom.Result{
+			"nginx:1.27": {
+				Document: fallbackDoc,
+				SHA256:   fallbackSHA,
+				Filename: "nginx.cdx.json",
+				Format:   sbom.FormatCycloneDXJSON,
+			},
+		},
+	}
+
+	ag := New(
+		config.Config{
+			ClusterName:          "k8s-prod",
+			NodeName:             "node-a",
+			HostRootPath:         "/host",
+			DebounceInterval:     20 * time.Millisecond,
+			ResyncInterval:       time.Hour,
+			NodeScanInterval:     time.Hour,
+			MissingRetryInterval: 25 * time.Millisecond,
+		},
+		discardLogger(),
+		WithKubernetesClient(kube),
+		WithRepositorioClient(repo),
+		WithSBOMGenerator(gen),
+	)
+
+	stats, err := ag.SyncPodsOnce(context.Background())
+	if err != nil {
+		t.Fatalf("SyncPodsOnce() error = %v", err)
+	}
+	if stats.Uploaded != 1 || stats.Failed != 0 {
+		t.Errorf("expected Uploaded=1 Failed=0 via fallback image ref, got %+v", stats)
+	}
+}
+
+func TestAgentMissingTargetFastRetry(t *testing.T) {
+	t.Parallel()
+
+	hostDoc := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"bash"}]}`)
+	hostSum := sha256.Sum256(hostDoc)
+	podDoc := []byte(`{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"type":"library","name":"web"}]}`)
+	podSum := sha256.Sum256(podDoc)
+
+	kube := fake.NewClientset(&corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "web-1", Namespace: "default"},
+		Spec:       corev1.PodSpec{NodeName: "node-a", Containers: []corev1.Container{{Name: "web", Image: "web:1"}}},
+		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+	})
+
+	// Start with an empty Repositorio Service Tree (controller has not reconciled yet).
+	repo := &stubRepoClient{}
+	gen := &stubSBOMGen{
+		hostRes: sbom.Result{Document: hostDoc, SHA256: hex.EncodeToString(hostSum[:]), Filename: "node-a.cdx.json", Format: sbom.FormatCycloneDXJSON},
+		imageRes: map[string]sbom.Result{
+			"web:1": {Document: podDoc, SHA256: hex.EncodeToString(podSum[:]), Filename: "web.cdx.json", Format: sbom.FormatCycloneDXJSON},
+		},
+	}
+
+	ag := New(
+		config.Config{
+			ClusterName:          "k8s-prod",
+			NodeName:             "node-a",
+			HostRootPath:         "/host",
+			DebounceInterval:     20 * time.Millisecond,
+			ResyncInterval:       time.Hour,
+			NodeScanInterval:     time.Hour,
+			MissingRetryInterval: 25 * time.Millisecond,
+			HealthAddr:           "127.0.0.1:0",
+		},
+		discardLogger(),
+		WithKubernetesClient(kube),
+		WithRepositorioClient(repo),
+		WithSBOMGenerator(gen),
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ag.Run(ctx)
+	}()
+
+	// Wait briefly so initial host/pod sync runs while overview is still empty.
+	time.Sleep(60 * time.Millisecond)
+
+	// Populate the Service Tree as the controller would.
+	repo.mu.Lock()
+	repo.overview.Nodes = []repositorio.Node{
+		{ID: "1", Kind: repositorio.NodeKindGroup, ParentID: nil, Name: "k8s-prod"},
+		{ID: "2", Kind: repositorio.NodeKindSystem, ParentID: strPtr("1"), Name: "node-a"},
+		{ID: "10", Kind: repositorio.NodeKindService, ParentID: strPtr("2"), Name: "default/web-1"},
+	}
+	repo.mu.Unlock()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		repo.mu.Lock()
+		var gotHost, gotPod bool
+		for _, u := range repo.uploads {
+			if u.targetID == "2" {
+				gotHost = true
+			}
+			if u.targetID == "10" {
+				gotPod = true
+			}
+		}
+		repo.mu.Unlock()
+		if gotHost && gotPod {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	repo.mu.Lock()
+	var gotHost, gotPod bool
+	for _, u := range repo.uploads {
+		if u.targetID == "2" {
+			gotHost = true
+		}
+		if u.targetID == "10" {
+			gotPod = true
+		}
+	}
+	repo.mu.Unlock()
+	if !gotHost || !gotPod {
+		t.Fatalf("expected fast retry to upload both host and pod SBOMs, gotHost=%v gotPod=%v", gotHost, gotPod)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Agent.Run() returned unexpected error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Agent.Run() did not exit after cancel")
+	}
 }
 
 func TestAgentInformerLoop(t *testing.T) {

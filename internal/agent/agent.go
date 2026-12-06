@@ -21,11 +21,16 @@ import (
 
 	"github.com/rexops/repositorio-k8s/internal/config"
 	"github.com/rexops/repositorio-k8s/internal/controller"
+	"github.com/rexops/repositorio-k8s/internal/health"
 	"github.com/rexops/repositorio-k8s/internal/repositorio"
 	"github.com/rexops/repositorio-k8s/internal/sbom"
 )
 
-const closeSessionTimeout = 5 * time.Second
+const (
+	closeSessionTimeout         = 5 * time.Second
+	defaultMissingRetryInterval = 10 * time.Second
+	maxMissingRetryInterval     = 60 * time.Second
+)
 
 // Option customizes an Agent instance (primarily for testing).
 type Option func(*Agent)
@@ -62,12 +67,13 @@ type SyncStats struct {
 
 // Agent collects host OS and local container image SBOMs on a Kubernetes compute node.
 type Agent struct {
-	cfg        config.Config
-	logger     *slog.Logger
-	kube       kubernetes.Interface
-	repoClient repositorio.Client
-	sbomGen    sbom.Generator
-	filter     controller.NamespaceFilter
+	cfg          config.Config
+	logger       *slog.Logger
+	kube         kubernetes.Interface
+	repoClient   repositorio.Client
+	sbomGen      sbom.Generator
+	filter       controller.NamespaceFilter
+	healthServer *health.Server
 
 	syncMu sync.Mutex
 }
@@ -99,6 +105,20 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	if cleanup != nil {
 		defer cleanup()
+	}
+
+	if a.cfg.HealthAddr != "" && !strings.EqualFold(a.cfg.HealthAddr, "disabled") {
+		srv := health.New(a.cfg.HealthAddr, a.logger)
+		stopHealth, err := srv.Start(ctx)
+		if err != nil {
+			return err
+		}
+		a.healthServer = srv
+		defer func() {
+			a.setReady(false)
+			stopHealth()
+			a.healthServer = nil
+		}()
 	}
 
 	a.logger.Info(
@@ -145,9 +165,23 @@ func (a *Agent) Run(ctx context.Context) error {
 		return errors.New("failed to sync Kubernetes pod informer cache")
 	}
 
+	a.setReady(true)
+	defer a.setReady(false)
+
 	podLister := podInformer.Lister()
-	a.trySyncHost(ctx)
-	a.trySyncPodsFromLister(ctx, podLister)
+
+	baseRetry, maxRetry := a.retryBounds()
+	hostRetry := newRetryBackoff(baseRetry, maxRetry)
+	podRetry := newRetryBackoff(baseRetry, maxRetry)
+	defer hostRetry.stop()
+	defer podRetry.stop()
+
+	if stats := a.trySyncHost(ctx); stats.MissingTargets > 0 {
+		hostRetry.schedule()
+	}
+	if stats := a.trySyncPodsFromLister(ctx, podLister); stats.MissingTargets > 0 {
+		podRetry.schedule()
+	}
 
 	podResyncTicker := time.NewTicker(a.cfg.ResyncInterval)
 	defer podResyncTicker.Stop()
@@ -166,11 +200,28 @@ func (a *Agent) Run(ctx context.Context) error {
 		}
 	}()
 
+	reconcilePods := func() {
+		if stats := a.trySyncPodsFromLister(ctx, podLister); stats.MissingTargets > 0 {
+			podRetry.schedule()
+		} else {
+			podRetry.reset()
+		}
+	}
+
+	reconcileHost := func() {
+		if stats := a.trySyncHost(ctx); stats.MissingTargets > 0 {
+			hostRetry.schedule()
+		} else {
+			hostRetry.reset()
+		}
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-triggerCh:
+			podRetry.reset()
 			if !debounceActive {
 				if debounceTimer == nil {
 					debounceTimer = time.NewTimer(a.cfg.DebounceInterval)
@@ -183,11 +234,17 @@ func (a *Agent) Run(ctx context.Context) error {
 		case <-debounceCh:
 			debounceActive = false
 			debounceCh = nil
-			a.trySyncPodsFromLister(ctx, podLister)
+			reconcilePods()
+		case <-podRetry.ch:
+			podRetry.fired()
+			reconcilePods()
 		case <-podResyncTicker.C:
-			a.trySyncPodsFromLister(ctx, podLister)
+			reconcilePods()
+		case <-hostRetry.ch:
+			hostRetry.fired()
+			reconcileHost()
 		case <-hostScanTicker.C:
-			a.trySyncHost(ctx)
+			reconcileHost()
 		}
 	}
 }
@@ -289,19 +346,40 @@ func (a *Agent) ensureDependencies(ctx context.Context) (func(), error) {
 	return cleanup, nil
 }
 
-func (a *Agent) trySyncHost(ctx context.Context) {
+func (a *Agent) retryBounds() (time.Duration, time.Duration) {
+	base := a.cfg.MissingRetryInterval
+	if base <= 0 {
+		base = defaultMissingRetryInterval
+	}
+	maxDelay := maxMissingRetryInterval
+	if a.cfg.ResyncInterval > 0 && a.cfg.ResyncInterval < maxDelay {
+		maxDelay = a.cfg.ResyncInterval
+	}
+	if maxDelay < base {
+		maxDelay = base
+	}
+	return base, maxDelay
+}
+
+func (a *Agent) setReady(ready bool) {
+	if a.healthServer != nil {
+		a.healthServer.SetReady(ready)
+	}
+}
+
+func (a *Agent) trySyncHost(ctx context.Context) SyncStats {
 	if ctx.Err() != nil {
-		return
+		return SyncStats{}
 	}
 	a.syncMu.Lock()
 	stats, err := a.syncHost(ctx)
 	a.syncMu.Unlock()
 	if err != nil {
 		if ctx.Err() != nil {
-			return
+			return SyncStats{}
 		}
 		a.logger.Error("host SBOM synchronization failed", "node", a.cfg.NodeName, "error", err)
-		return
+		return stats
 	}
 	if stats.Uploaded > 0 || stats.Rescanned > 0 || stats.MissingTargets > 0 || stats.Failed > 0 {
 		a.logger.Info(
@@ -314,16 +392,17 @@ func (a *Agent) trySyncHost(ctx context.Context) {
 			"failed", stats.Failed,
 		)
 	}
+	return stats
 }
 
-func (a *Agent) trySyncPodsFromLister(ctx context.Context, podLister corelisters.PodLister) {
+func (a *Agent) trySyncPodsFromLister(ctx context.Context, podLister corelisters.PodLister) SyncStats {
 	if ctx.Err() != nil {
-		return
+		return SyncStats{}
 	}
 	pods, err := podLister.List(labels.Everything())
 	if err != nil {
 		a.logger.Error("list cached node pods failed", "node", a.cfg.NodeName, "error", err)
-		return
+		return SyncStats{}
 	}
 
 	a.syncMu.Lock()
@@ -331,10 +410,10 @@ func (a *Agent) trySyncPodsFromLister(ctx context.Context, podLister corelisters
 	a.syncMu.Unlock()
 	if err != nil {
 		if ctx.Err() != nil {
-			return
+			return SyncStats{}
 		}
 		a.logger.Error("pod SBOM synchronization failed", "node", a.cfg.NodeName, "error", err)
-		return
+		return stats
 	}
 	if stats.Uploaded > 0 || stats.Rescanned > 0 || stats.MissingTargets > 0 || stats.Failed > 0 {
 		a.logger.Info(
@@ -347,6 +426,7 @@ func (a *Agent) trySyncPodsFromLister(ctx context.Context, podLister corelisters
 			"failed", stats.Failed,
 		)
 	}
+	return stats
 }
 
 func (a *Agent) syncHost(ctx context.Context) (SyncStats, error) {
@@ -405,7 +485,7 @@ func (a *Agent) syncPods(ctx context.Context, pods []*corev1.Pod) (SyncStats, er
 			continue
 		}
 
-		res, err := a.sbomGen.GenerateImageSBOM(ctx, c.ImageRef)
+		res, err := a.generateContainerSBOM(ctx, c)
 		if err != nil {
 			a.logger.Warn("generate container SBOM failed", "service", c.ServiceName, "image", c.ImageRef, "error", err)
 			stats.Failed++
@@ -420,6 +500,36 @@ func (a *Agent) syncPods(ctx context.Context, pods []*corev1.Pod) (SyncStats, er
 	}
 
 	return stats, nil
+}
+
+func (a *Agent) generateContainerSBOM(ctx context.Context, c LocalContainer) (sbom.Result, error) {
+	res, err := a.sbomGen.GenerateImageSBOM(ctx, c.ImageRef)
+	if err == nil {
+		return res, nil
+	}
+	if ctx.Err() != nil || len(c.FallbackImageRefs) == 0 {
+		return sbom.Result{}, err
+	}
+
+	firstErr := err
+	for _, fallback := range c.FallbackImageRefs {
+		if ctx.Err() != nil {
+			return sbom.Result{}, ctx.Err()
+		}
+		a.logger.Warn(
+			"primary container image scan failed, trying fallback reference",
+			"service", c.ServiceName,
+			"primary_image", c.ImageRef,
+			"fallback_image", fallback,
+			"error", err,
+		)
+		res, err = a.sbomGen.GenerateImageSBOM(ctx, fallback)
+		if err == nil {
+			return res, nil
+		}
+	}
+
+	return sbom.Result{}, firstErr
 }
 
 func (a *Agent) submitSBOM(
@@ -451,4 +561,55 @@ func (a *Agent) submitSBOM(
 		}
 		stats.Uploaded++
 	}
+}
+
+type retryBackoff struct {
+	base    time.Duration
+	max     time.Duration
+	current time.Duration
+	timer   *time.Timer
+	ch      <-chan time.Time
+}
+
+func newRetryBackoff(base, maxDelay time.Duration) *retryBackoff {
+	return &retryBackoff{
+		base:    base,
+		max:     maxDelay,
+		current: base,
+	}
+}
+
+func (b *retryBackoff) schedule() {
+	if b.ch != nil {
+		return
+	}
+	delay := b.current
+	if delay <= 0 {
+		delay = b.base
+	}
+	next := delay * 2
+	if next > b.max {
+		next = b.max
+	}
+	b.current = next
+	b.timer = time.NewTimer(delay)
+	b.ch = b.timer.C
+}
+
+func (b *retryBackoff) fired() {
+	b.timer = nil
+	b.ch = nil
+}
+
+func (b *retryBackoff) reset() {
+	b.stop()
+	b.current = b.base
+}
+
+func (b *retryBackoff) stop() {
+	if b.timer != nil {
+		b.timer.Stop()
+		b.timer = nil
+	}
+	b.ch = nil
 }

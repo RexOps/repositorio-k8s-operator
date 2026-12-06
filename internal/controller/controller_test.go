@@ -372,3 +372,43 @@ func TestControllerInformerWatchLoop(t *testing.T) {
 		t.Fatal("Controller.Run() did not stop after context cancellation")
 	}
 }
+
+func TestControllerHealthServerLifecycle(t *testing.T) {
+	t.Parallel()
+
+	kube := fake.NewClientset(makeNode("node-a"))
+	repo := newThreadSafeFakeRepo()
+	cfg := testControllerConfig()
+	cfg.HealthAddr = "127.0.0.1:0"
+
+	ctrl := New(
+		cfg,
+		discardLogger(),
+		WithKubernetesClient(kube),
+		WithRepositorioClient(repo),
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- ctrl.Run(ctx)
+	}()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := repo.findByName("node-a"); ok {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("Run() with health server returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Controller.Run() did not exit after cancel")
+	}
+}

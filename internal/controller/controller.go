@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
 
 	"github.com/rexops/repositorio-k8s/internal/config"
+	"github.com/rexops/repositorio-k8s/internal/health"
 	"github.com/rexops/repositorio-k8s/internal/repositorio"
 )
 
@@ -56,9 +58,10 @@ type Controller struct {
 	kube       kubernetes.Interface
 	repoClient repositorio.Client
 	reconciler *repositorio.Reconciler
-	filter     NamespaceFilter
-	tracker    *WorkloadTracker
-	policy     repositorio.OrphanPolicy
+	filter       NamespaceFilter
+	tracker      *WorkloadTracker
+	policy       repositorio.OrphanPolicy
+	healthServer *health.Server
 
 	reconcileMu sync.Mutex
 }
@@ -96,6 +99,20 @@ func (c *Controller) Run(ctx context.Context) error {
 	}
 	if cleanup != nil {
 		defer cleanup()
+	}
+
+	if c.cfg.HealthAddr != "" && !strings.EqualFold(c.cfg.HealthAddr, "disabled") {
+		srv := health.New(c.cfg.HealthAddr, c.logger)
+		stopHealth, err := srv.Start(ctx)
+		if err != nil {
+			return err
+		}
+		c.healthServer = srv
+		defer func() {
+			c.setReady(false)
+			stopHealth()
+			c.healthServer = nil
+		}()
 	}
 
 	c.logger.Info(
@@ -301,6 +318,9 @@ func (c *Controller) runInformerLoop(ctx context.Context) error {
 	podLister := podInformer.Lister()
 	rsLister := rsInformer.Lister()
 
+	c.setReady(true)
+	defer c.setReady(false)
+
 	c.tryReconcileFromListers(ctx, nodeLister, podLister, rsLister)
 
 	resyncTicker := time.NewTicker(c.cfg.ResyncInterval)
@@ -415,4 +435,10 @@ func (c *Controller) reconcileSnapshot(
 
 	c.tracker.RecordResult(observedServices, res.ServiceIDs)
 	return res, nil
+}
+
+func (c *Controller) setReady(ready bool) {
+	if c.healthServer != nil {
+		c.healthServer.SetReady(ready)
+	}
 }

@@ -12,12 +12,13 @@ import (
 
 // LocalContainer represents a running container scheduled on the agent's compute node.
 type LocalContainer struct {
-	ServiceName   string
-	ContainerName string
-	ImageRef      string
+	ServiceName       string
+	ContainerName     string
+	ImageRef          string
+	FallbackImageRefs []string
 }
 
-// ExtractNodeContainers filters pods for nodeName and resolves each active container's Service Tree name and image reference.
+// ExtractNodeContainers filters pods for nodeName and resolves each active container's Service Tree name and image references.
 func ExtractNodeContainers(pods []*corev1.Pod, nodeName string, filter controller.NamespaceFilter) []LocalContainer {
 	out := make([]LocalContainer, 0, len(pods))
 
@@ -31,22 +32,27 @@ func ExtractNodeContainers(pods []*corev1.Pod, nodeName string, filter controlle
 			continue
 		}
 
-		images := resolvePodImages(pod)
+		candidates := resolvePodImageCandidates(pod)
 		multiContainer := len(containers) > 1
 
 		for _, containerName := range containers {
-			imageRef := strings.TrimSpace(images[containerName])
-			if imageRef == "" {
+			refs := candidates[containerName]
+			if len(refs) == 0 {
 				continue
 			}
 			serviceName := pod.Namespace + "/" + pod.Name
 			if multiContainer {
 				serviceName += "/" + containerName
 			}
+			var fallbacks []string
+			if len(refs) > 1 {
+				fallbacks = refs[1:]
+			}
 			out = append(out, LocalContainer{
-				ServiceName:   serviceName,
-				ContainerName: containerName,
-				ImageRef:      imageRef,
+				ServiceName:       serviceName,
+				ContainerName:     containerName,
+				ImageRef:          refs[0],
+				FallbackImageRefs: fallbacks,
 			})
 		}
 	}
@@ -116,29 +122,42 @@ func isLocalEligiblePod(pod *corev1.Pod, nodeName string, filter controller.Name
 	return true
 }
 
-func resolvePodImages(pod *corev1.Pod) map[string]string {
-	images := make(map[string]string, len(pod.Spec.Containers)+len(pod.Spec.InitContainers))
+func resolvePodImageCandidates(pod *corev1.Pod) map[string][]string {
+	specImages := make(map[string]string, len(pod.Spec.Containers)+len(pod.Spec.InitContainers))
 	for _, c := range pod.Spec.Containers {
-		if c.Image != "" {
-			images[c.Name] = c.Image
+		if trimmed := strings.TrimSpace(c.Image); trimmed != "" {
+			specImages[c.Name] = trimmed
 		}
 	}
 	for _, ic := range pod.Spec.InitContainers {
-		if ic.Image != "" {
-			images[ic.Name] = ic.Image
+		if trimmed := strings.TrimSpace(ic.Image); trimmed != "" {
+			specImages[ic.Name] = trimmed
 		}
 	}
-	applyStatusImages(images, pod.Status.ContainerStatuses)
-	applyStatusImages(images, pod.Status.InitContainerStatuses)
-	return images
-}
 
-func applyStatusImages(images map[string]string, statuses []corev1.ContainerStatus) {
-	for _, st := range statuses {
-		if id := strings.TrimSpace(st.ImageID); id != "" {
-			images[st.Name] = id
-		} else if img := strings.TrimSpace(st.Image); img != "" {
-			images[st.Name] = img
-		}
+	statusByName := make(map[string]corev1.ContainerStatus, len(pod.Status.ContainerStatuses)+len(pod.Status.InitContainerStatuses))
+	for _, st := range pod.Status.ContainerStatuses {
+		statusByName[st.Name] = st
 	}
+	for _, st := range pod.Status.InitContainerStatuses {
+		statusByName[st.Name] = st
+	}
+
+	candidates := make(map[string][]string, len(specImages)+len(statusByName))
+	addCandidate := func(name, ref string) {
+		trimmed := strings.TrimSpace(ref)
+		if trimmed == "" || slices.Contains(candidates[name], trimmed) {
+			return
+		}
+		candidates[name] = append(candidates[name], trimmed)
+	}
+
+	for name, st := range statusByName {
+		addCandidate(name, st.ImageID)
+		addCandidate(name, st.Image)
+	}
+	for name, img := range specImages {
+		addCandidate(name, img)
+	}
+	return candidates
 }
