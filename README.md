@@ -27,9 +27,11 @@ devenv shell -- kustomize build deploy/base
 | Variable | Mode | Default | Description |
 | --- | --- | --- | --- |
 | `REPOSITORIO_API_URL` | Both | — | Base URL of the Repositorio server (for example `https://repositorio.example.net`). |
-| `REPOSITORIO_USER` | Both | — | Repositorio admin username (alternative to `REPOSITORIO_SESSION_TOKEN`). |
+| `REPOSITORIO_API_TOKEN` | Both | — | Recommended: `infrastructure`-scoped JWT API token (alternative to user/password or token file). |
+| `REPOSITORIO_TOKEN_FILE` | Both | — | Path to a file containing a bearer/JWT token (reloaded automatically on rotation). |
+| `REPOSITORIO_USER` | Both | — | Repositorio admin username (alternative to `REPOSITORIO_API_TOKEN` / `REPOSITORIO_SESSION_TOKEN`). |
 | `REPOSITORIO_PASSWORD` | Both | — | Repositorio admin password. |
-| `REPOSITORIO_SESSION_TOKEN` | Both | — | Existing 64-hex Repositorio session token (alternative to username/password). |
+| `REPOSITORIO_SESSION_TOKEN` | Both | — | Existing 64-hex Repositorio session token (alternative to `REPOSITORIO_API_TOKEN`). |
 | `REPOSITORIO_K8S_CLUSTER_NAME` | Both | — | Cluster name mapped to the top-level Service Tree `group`. |
 | `REPOSITORIO_K8S_ENVIRONMENT` | Controller | `Produktion` | Environment label assigned to compute node `system` entries. |
 | `REPOSITORIO_K8S_ORPHAN_POLICY` | Controller | `keep` | How to handle removed workloads and nodes (`keep`, `unassign`, or `delete`). |
@@ -54,15 +56,16 @@ Build the container image:
 docker build -t ghcr.io/rexops/repositorio-k8s:latest .
 ```
 
-Create the credentials secret (see [deploy/base/secret.example.yaml](deploy/base/secret.example.yaml)) and apply the Kustomize manifests after updating [deploy/base/configmap.yaml](deploy/base/configmap.yaml):
+Create a scoped `infrastructure` JWT API token in Repositorio (`Admin UI -> API-Tokens` or `repositorio --token-create`), create the credentials secret (see [deploy/base/secret.example.yaml](deploy/base/secret.example.yaml)), and apply the Kustomize manifests after updating [deploy/base/configmap.yaml](deploy/base/configmap.yaml):
 
 ```sh
 kubectl create namespace repositorio-k8s
 kubectl -n repositorio-k8s create secret generic repositorio-k8s-credentials \
-  --from-literal=REPOSITORIO_USER=admin \
-  --from-literal=REPOSITORIO_PASSWORD=change-me
+  --from-literal=REPOSITORIO_API_TOKEN="<jwt-token>"
 kubectl apply -k deploy/base
 ```
+
+For automated token rotation without restarting pods, mount the token file into both the controller and agent containers and set `REPOSITORIO_TOKEN_FILE=/var/run/secrets/repositorio/token`. Alternatively, `REPOSITORIO_USER` and `REPOSITORIO_PASSWORD` remain supported for session-based login.
 
 ## Local Testing with kind
 
@@ -74,13 +77,12 @@ devenv shell -- kind create cluster --name repositorio-e2e --config deploy/overl
 devenv shell -- kind load docker-image repositorio-k8s:kind --name repositorio-e2e
 ```
 
-Create the credentials secret, deploy the `kind` overlay and sample workload, and verify pods:
+Create the credentials secret using an `infrastructure`-scoped JWT token, deploy the `kind` overlay and sample workload, and verify pods:
 
 ```sh
 kubectl create namespace repositorio-k8s
 kubectl -n repositorio-k8s create secret generic repositorio-k8s-credentials \
-  --from-literal=REPOSITORIO_USER=admin \
-  --from-literal=REPOSITORIO_PASSWORD=change-me
+  --from-literal=REPOSITORIO_API_TOKEN="<jwt-token>"
 kubectl apply -k deploy/overlays/kind
 kubectl apply -f deploy/overlays/kind/sample-workload.yaml
 kubectl -n repositorio-k8s get pods -o wide

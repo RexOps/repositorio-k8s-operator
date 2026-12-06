@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,9 +19,11 @@ import (
 const (
 	adminBasePath        = "/_repositorio/admin"
 	defaultHTTPTimeout   = 60 * time.Second
+	defaultIdleTimeout   = 15 * time.Second
 	defaultRefreshMargin = 60 * time.Second
 	defaultSessionTTL    = 8 * time.Hour
 	maxResponseBytes     = 32 * 1024 * 1024
+	maxTokenFileBytes    = 16 * 1024
 )
 
 // HTTPClientOptions configures an HTTPClient for the Repositorio admin API.
@@ -28,6 +31,8 @@ type HTTPClientOptions struct {
 	BaseURL       string
 	Username      string
 	Password      string
+	APIToken      string
+	TokenFile     string
 	SessionToken  string
 	HTTPClient    *http.Client
 	RefreshMargin time.Duration
@@ -40,14 +45,17 @@ type HTTPClient struct {
 	username       string
 	password       string
 	hasCredentials bool
+	tokenFile      string
 	httpClient     *http.Client
 	refreshMargin  time.Duration
 	now            func() time.Time
 
-	mu         sync.Mutex
-	token      string
-	expiresAt  time.Time
-	ownSession bool
+	mu           sync.Mutex
+	token        string
+	tokenModTime time.Time
+	tokenSize    int64
+	expiresAt    time.Time
+	ownSession   bool
 }
 
 // NewHTTPClient validates options and constructs an HTTPClient.
@@ -69,18 +77,39 @@ func NewHTTPClient(opts HTTPClientOptions) (*HTTPClient, error) {
 
 	username := strings.TrimSpace(opts.Username)
 	hasCredentials := username != "" && opts.Password != ""
-	staticToken := strings.TrimSpace(opts.SessionToken)
-
-	if !hasCredentials && staticToken == "" {
-		return nil, errors.New("repositorio credentials or session token are required")
+	tokenFile := strings.TrimSpace(opts.TokenFile)
+	staticToken := strings.TrimSpace(opts.APIToken)
+	if staticToken == "" {
+		staticToken = strings.TrimSpace(opts.SessionToken)
 	}
-	if staticToken != "" && !isValidSessionToken(staticToken) {
-		return nil, errors.New("invalid repositorio session token format")
+
+	if tokenFile == "" && staticToken == "" && !hasCredentials {
+		return nil, errors.New("repositorio credentials or bearer token are required")
+	}
+
+	var (
+		initialToken string
+		tokenModTime time.Time
+		tokenSize    int64
+	)
+	if tokenFile != "" {
+		tok, modTime, size, readErr := readTokenFile(tokenFile)
+		if readErr != nil {
+			return nil, fmt.Errorf("read repositorio token file %q: %w", tokenFile, readErr)
+		}
+		initialToken = tok
+		tokenModTime = modTime
+		tokenSize = size
+	} else if staticToken != "" {
+		if !isValidBearerToken(staticToken) {
+			return nil, errors.New("invalid repositorio bearer token format")
+		}
+		initialToken = staticToken
 	}
 
 	httpClient := opts.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultHTTPTimeout}
+		httpClient = defaultHTTPClient()
 	}
 
 	margin := opts.RefreshMargin
@@ -97,11 +126,14 @@ func NewHTTPClient(opts HTTPClientOptions) (*HTTPClient, error) {
 		adminURL:       base + adminBasePath,
 		username:       username,
 		password:       opts.Password,
-		hasCredentials: hasCredentials,
+		hasCredentials: tokenFile == "" && staticToken == "" && hasCredentials,
+		tokenFile:      tokenFile,
 		httpClient:     httpClient,
 		refreshMargin:  margin,
 		now:            nowFn,
-		token:          staticToken,
+		token:          initialToken,
+		tokenModTime:   tokenModTime,
+		tokenSize:      tokenSize,
 	}, nil
 }
 
@@ -297,6 +329,10 @@ func (c *HTTPClient) ensureToken(ctx context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if c.tokenFile != "" {
+		return c.tokenFromFileLocked(false)
+	}
+
 	if !c.hasCredentials {
 		if c.token == "" {
 			return "", ErrUnauthorized
@@ -309,6 +345,42 @@ func (c *HTTPClient) ensureToken(ctx context.Context) (string, error) {
 	}
 
 	return c.loginLocked(ctx)
+}
+
+func (c *HTTPClient) tokenFromFileLocked(force bool) (string, error) {
+	info, err := os.Stat(c.tokenFile)
+	if err != nil {
+		if c.token != "" && !force {
+			return c.token, nil
+		}
+		return "", fmt.Errorf("stat repositorio token file %q: %w", c.tokenFile, err)
+	}
+	if !force && c.token != "" && info.Size() == c.tokenSize && info.ModTime().Equal(c.tokenModTime) {
+		return c.token, nil
+	}
+
+	tok, modTime, size, err := readTokenFile(c.tokenFile)
+	if err != nil {
+		return "", fmt.Errorf("read repositorio token file %q: %w", c.tokenFile, err)
+	}
+	c.token = tok
+	c.tokenModTime = modTime
+	c.tokenSize = size
+	return c.token, nil
+}
+
+func (c *HTTPClient) refreshTokenFile(failedToken string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	tok, err := c.tokenFromFileLocked(true)
+	if err != nil {
+		return "", err
+	}
+	if tok == failedToken {
+		return "", ErrUnauthorized
+	}
+	return tok, nil
 }
 
 func (c *HTTPClient) refreshToken(ctx context.Context, failedToken string) (string, error) {
@@ -390,12 +462,20 @@ func (c *HTTPClient) doAuthorized(ctx context.Context, method, endpoint string, 
 		return 0, nil, err
 	}
 
-	if status == http.StatusUnauthorized && c.hasCredentials {
-		newToken, refreshErr := c.refreshToken(ctx, token)
-		if refreshErr != nil {
-			return 0, nil, refreshErr
+	if status == http.StatusUnauthorized {
+		if c.tokenFile != "" {
+			if newToken, reloadErr := c.refreshTokenFile(token); reloadErr == nil && newToken != "" {
+				return c.doRaw(ctx, method, endpoint, query, contentType, body, newToken)
+			}
+			return status, respBody, nil
 		}
-		return c.doRaw(ctx, method, endpoint, query, contentType, body, newToken)
+		if c.hasCredentials {
+			newToken, refreshErr := c.refreshToken(ctx, token)
+			if refreshErr != nil {
+				return 0, nil, refreshErr
+			}
+			return c.doRaw(ctx, method, endpoint, query, contentType, body, newToken)
+		}
 	}
 
 	return status, respBody, nil
@@ -451,6 +531,69 @@ func newAPIError(method, endpoint string, status int, body []byte) error {
 		StatusCode: status,
 		Message:    strings.TrimSpace(parsed.Error),
 	}
+}
+
+func isValidBearerToken(token string) bool {
+	return isValidSessionToken(token) || isValidJWT(token)
+}
+
+func isValidJWT(token string) bool {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if len(part) == 0 || !isBase64URL(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func isBase64URL(s string) bool {
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		isAlpha := (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z')
+		isDigit := ch >= '0' && ch <= '9'
+		if !isAlpha && !isDigit && ch != '-' && ch != '_' {
+			return false
+		}
+	}
+	return true
+}
+
+func readTokenFile(path string) (string, time.Time, int64, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", time.Time{}, 0, err
+	}
+	if info.IsDir() {
+		return "", time.Time{}, 0, errors.New("token path is a directory")
+	}
+	if info.Size() > maxTokenFileBytes {
+		return "", time.Time{}, 0, fmt.Errorf("token file exceeds %d bytes", maxTokenFileBytes)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", time.Time{}, 0, err
+	}
+	token := strings.TrimSpace(string(data))
+	if !isValidBearerToken(token) {
+		return "", time.Time{}, 0, errors.New("token file does not contain a valid bearer token")
+	}
+	return token, info.ModTime(), info.Size(), nil
+}
+
+func defaultHTTPClient() *http.Client {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := base.Clone()
+		cloned.IdleConnTimeout = defaultIdleTimeout
+		return &http.Client{
+			Timeout:   defaultHTTPTimeout,
+			Transport: cloned,
+		}
+	}
+	return &http.Client{Timeout: defaultHTTPTimeout}
 }
 
 func isValidSessionToken(token string) bool {

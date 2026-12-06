@@ -13,6 +13,8 @@ func TestLoadFromEnvDefaults(t *testing.T) {
 	t.Setenv("REPOSITORIO_API_URL", "")
 	t.Setenv("REPOSITORIO_USER", "")
 	t.Setenv("REPOSITORIO_PASSWORD", "")
+	t.Setenv("REPOSITORIO_API_TOKEN", "")
+	t.Setenv("REPOSITORIO_TOKEN_FILE", "")
 	t.Setenv("REPOSITORIO_SESSION_TOKEN", "")
 	t.Setenv("REPOSITORIO_K8S_KUBECONFIG", "")
 	t.Setenv("KUBECONFIG", "")
@@ -87,6 +89,8 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	t.Setenv("REPOSITORIO_API_URL", "https://repositorio.example.net/")
 	t.Setenv("REPOSITORIO_USER", "admin")
 	t.Setenv("REPOSITORIO_PASSWORD", "secret")
+	t.Setenv("REPOSITORIO_API_TOKEN", "hdr.pay.sig")
+	t.Setenv("REPOSITORIO_TOKEN_FILE", "/var/run/secrets/repositorio/token")
 	t.Setenv("REPOSITORIO_SESSION_TOKEN", strings.Repeat("a", 64))
 	t.Setenv("REPOSITORIO_K8S_KUBECONFIG", "/etc/kube/config")
 	t.Setenv("REPOSITORIO_K8S_ORPHAN_POLICY", "UNASSIGN")
@@ -116,6 +120,12 @@ func TestLoadFromEnvOverrides(t *testing.T) {
 	}
 	if cfg.RepositorioURL != "https://repositorio.example.net" {
 		t.Errorf("RepositorioURL = %q, want trailing slash trimmed", cfg.RepositorioURL)
+	}
+	if cfg.RepositorioAPIToken != "hdr.pay.sig" {
+		t.Errorf("RepositorioAPIToken = %q, want hdr.pay.sig", cfg.RepositorioAPIToken)
+	}
+	if cfg.RepositorioTokenFile != "/var/run/secrets/repositorio/token" {
+		t.Errorf("RepositorioTokenFile = %q, want /var/run/secrets/repositorio/token", cfg.RepositorioTokenFile)
 	}
 	if cfg.Kubeconfig != "/etc/kube/config" {
 		t.Errorf("Kubeconfig = %q, want /etc/kube/config", cfg.Kubeconfig)
@@ -229,6 +239,46 @@ func TestConfigValidate(t *testing.T) {
 				c.RepositorioUser = ""
 				c.RepositorioPassword = ""
 				c.RepositorioSessionToken = strings.Repeat("a", 64)
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid controller with api token",
+			mode: ModeController,
+			mutate: func(c *Config) {
+				c.RepositorioUser = ""
+				c.RepositorioPassword = ""
+				c.RepositorioAPIToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.sig"
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid controller with token file",
+			mode: ModeController,
+			mutate: func(c *Config) {
+				c.RepositorioUser = ""
+				c.RepositorioPassword = ""
+				c.RepositorioTokenFile = "/var/run/secrets/repositorio/token"
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid agent with token file",
+			mode: ModeAgent,
+			mutate: func(c *Config) {
+				c.RepositorioUser = ""
+				c.RepositorioPassword = ""
+				c.RepositorioTokenFile = "/var/run/secrets/repositorio/token"
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid agent with api token",
+			mode: ModeAgent,
+			mutate: func(c *Config) {
+				c.RepositorioUser = ""
+				c.RepositorioPassword = ""
+				c.RepositorioAPIToken = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbiJ9.sig"
 			},
 			wantErr: false,
 		},

@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +19,10 @@ import (
 
 func testToken(hexChar byte) string {
 	return strings.Repeat(string(hexChar), 64)
+}
+
+func testJWT(suffix string) string {
+	return "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiIsInNjb3BlIjoiaW5mcmFzdHJ1Y3R1cmUifQ.sig_" + suffix
 }
 
 func TestHTTPClientSessionLifecycleAndOverview(t *testing.T) {
@@ -396,5 +402,116 @@ func TestHTTPClientEndpointsAndErrors(t *testing.T) {
 	}
 	if logoutCalled.Load() {
 		t.Errorf("static session token must not call DELETE /session on Close")
+	}
+}
+
+func TestHTTPClientJWTAuthenticationAndValidation(t *testing.T) {
+	t.Parallel()
+
+	jwtTok := testJWT("v1")
+	var sessionCalls atomic.Int32
+	var gotAuth string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/_repositorio/admin/session":
+			sessionCalls.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == http.MethodGet && r.URL.Path == "/_repositorio/admin/infrastructure":
+			gotAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"nodes":[{"id":"1","kind":"group","parentId":null,"name":"k8s"}],"links":[],"latest":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client, err := NewHTTPClient(HTTPClientOptions{
+		BaseURL:  srv.URL,
+		APIToken: jwtTok,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPClient(APIToken) error = %v", err)
+	}
+
+	overview, err := client.Overview(context.Background())
+	if err != nil {
+		t.Fatalf("Overview() error = %v", err)
+	}
+	if gotAuth != "Bearer "+jwtTok {
+		t.Errorf("Authorization = %q, want Bearer %s", gotAuth, jwtTok)
+	}
+	if len(overview.Nodes) != 1 || overview.Nodes[0].Name != "k8s" {
+		t.Errorf("unexpected overview: %+v", overview)
+	}
+	if err := client.Close(context.Background()); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+	if sessionCalls.Load() != 0 {
+		t.Errorf("JWT mode must never call /session, got %d calls", sessionCalls.Load())
+	}
+
+	for _, invalid := range []string{"not-a-token", "a.b", "hdr.pay.", "hdr.pay.sig+invalid"} {
+		if _, err := NewHTTPClient(HTTPClientOptions{BaseURL: srv.URL, APIToken: invalid}); err == nil {
+			t.Errorf("expected invalid token %q to be rejected", invalid)
+		}
+	}
+}
+
+func TestHTTPClientTokenFileRotation(t *testing.T) {
+	t.Parallel()
+
+	jwt1 := testJWT("first")
+	jwt2 := testJWT("rotated")
+	var accepted atomic.Value
+	accepted.Store(jwt1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/_repositorio/admin/infrastructure" {
+			want := "Bearer " + accepted.Load().(string)
+			if r.Header.Get("Authorization") != want {
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"error":"Authentication required"}`)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, `{"nodes":[],"links":[],"latest":[]}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	tokenPath := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenPath, []byte(jwt1+"\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(jwt1) error = %v", err)
+	}
+
+	client, err := NewHTTPClient(HTTPClientOptions{
+		BaseURL:   srv.URL,
+		TokenFile: tokenPath,
+	})
+	if err != nil {
+		t.Fatalf("NewHTTPClient(TokenFile) error = %v", err)
+	}
+
+	if _, err := client.Overview(context.Background()); err != nil {
+		t.Fatalf("initial Overview() error = %v", err)
+	}
+
+	// Server switches to jwt2; client should hit 401 with jwt1, reload token file, and retry with jwt2.
+	accepted.Store(jwt2)
+	if err := os.WriteFile(tokenPath, []byte(jwt2+"\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(jwt2) error = %v", err)
+	}
+	if _, err := client.Overview(context.Background()); err != nil {
+		t.Fatalf("Overview() after token rotation error = %v", err)
+	}
+
+	// Server revokes jwt2 without rotating the file -> must return ErrUnauthorized cleanly.
+	accepted.Store(testJWT("other"))
+	if _, err := client.Overview(context.Background()); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("expected ErrUnauthorized when rotated token still rejected, got %v", err)
 	}
 }

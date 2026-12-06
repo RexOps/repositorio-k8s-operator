@@ -184,6 +184,8 @@ func (c *Controller) ensureClients(ctx context.Context) (func(), error) {
 			BaseURL:      c.cfg.RepositorioURL,
 			Username:     c.cfg.RepositorioUser,
 			Password:     c.cfg.RepositorioPassword,
+			APIToken:     c.cfg.RepositorioAPIToken,
+			TokenFile:    c.cfg.RepositorioTokenFile,
 			SessionToken: c.cfg.RepositorioSessionToken,
 		})
 		if err != nil {

@@ -41,6 +41,8 @@ type Config struct {
 	RepositorioURL          string
 	RepositorioUser         string
 	RepositorioPassword     string
+	RepositorioAPIToken     string
+	RepositorioTokenFile    string
 	RepositorioSessionToken string
 	Kubeconfig              string
 	OrphanPolicy            string
@@ -70,6 +72,8 @@ func LoadFromEnv() (Config, error) {
 		RepositorioURL:          strings.TrimRight(strings.TrimSpace(os.Getenv("REPOSITORIO_API_URL")), "/"),
 		RepositorioUser:         strings.TrimSpace(os.Getenv("REPOSITORIO_USER")),
 		RepositorioPassword:     os.Getenv("REPOSITORIO_PASSWORD"),
+		RepositorioAPIToken:     strings.TrimSpace(os.Getenv("REPOSITORIO_API_TOKEN")),
+		RepositorioTokenFile:    strings.TrimSpace(os.Getenv("REPOSITORIO_TOKEN_FILE")),
 		RepositorioSessionToken: strings.TrimSpace(os.Getenv("REPOSITORIO_SESSION_TOKEN")),
 		Kubeconfig:              firstNonEmpty(os.Getenv("REPOSITORIO_K8S_KUBECONFIG"), os.Getenv("KUBECONFIG")),
 		OrphanPolicy:            strings.ToLower(defaultIfEmpty(os.Getenv("REPOSITORIO_K8S_ORPHAN_POLICY"), defaultOrphanPolicy)),
@@ -167,7 +171,7 @@ func (c Config) Validate(mode Mode) error {
 	}
 
 	hasCreds := c.RepositorioUser != "" && c.RepositorioPassword != ""
-	hasToken := c.RepositorioSessionToken != ""
+	hasToken := c.RepositorioAPIToken != "" || c.RepositorioTokenFile != "" || c.RepositorioSessionToken != ""
 
 	switch mode {
 	case ModeController:
@@ -178,7 +182,7 @@ func (c Config) Validate(mode Mode) error {
 			errs = append(errs, errors.New("REPOSITORIO_K8S_ENVIRONMENT is required"))
 		}
 		if !hasCreds && !hasToken {
-			errs = append(errs, errors.New("REPOSITORIO_USER and REPOSITORIO_PASSWORD, or REPOSITORIO_SESSION_TOKEN, are required"))
+			errs = append(errs, errors.New("REPOSITORIO_API_TOKEN, REPOSITORIO_TOKEN_FILE, REPOSITORIO_SESSION_TOKEN, or REPOSITORIO_USER and REPOSITORIO_PASSWORD are required"))
 		}
 		if c.LeaderElect {
 			if c.LeaseNamespace == "" {
@@ -193,7 +197,7 @@ func (c Config) Validate(mode Mode) error {
 			errs = append(errs, errors.New("REPOSITORIO_K8S_CLUSTER_NAME is required"))
 		}
 		if !hasCreds && !hasToken {
-			errs = append(errs, errors.New("REPOSITORIO_USER and REPOSITORIO_PASSWORD, or REPOSITORIO_SESSION_TOKEN, are required"))
+			errs = append(errs, errors.New("REPOSITORIO_API_TOKEN, REPOSITORIO_TOKEN_FILE, REPOSITORIO_SESSION_TOKEN, or REPOSITORIO_USER and REPOSITORIO_PASSWORD are required"))
 		}
 		if c.NodeName == "" {
 			errs = append(errs, errors.New("REPOSITORIO_K8S_NODE_NAME is required"))

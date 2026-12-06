@@ -308,6 +308,8 @@ func (a *Agent) ensureDependencies(ctx context.Context) (func(), error) {
 			BaseURL:      a.cfg.RepositorioURL,
 			Username:     a.cfg.RepositorioUser,
 			Password:     a.cfg.RepositorioPassword,
+			APIToken:     a.cfg.RepositorioAPIToken,
+			TokenFile:    a.cfg.RepositorioTokenFile,
 			SessionToken: a.cfg.RepositorioSessionToken,
 		})
 		if err != nil {
