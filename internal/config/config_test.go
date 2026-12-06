@@ -233,6 +233,14 @@ func TestConfigValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "valid controller with delete orphan policy",
+			mode: ModeController,
+			mutate: func(c *Config) {
+				c.OrphanPolicy = "delete"
+			},
+			wantErr: false,
+		},
+		{
 			name:    "valid agent",
 			mode:    ModeAgent,
 			wantErr: false,
@@ -257,7 +265,7 @@ func TestConfigValidate(t *testing.T) {
 			name: "invalid orphan policy",
 			mode: ModeController,
 			mutate: func(c *Config) {
-				c.OrphanPolicy = "delete"
+				c.OrphanPolicy = "invalid"
 			},
 			wantErr: true,
 		},

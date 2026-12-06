@@ -177,9 +177,12 @@ func TestWorkloadTrackerRolloutAndMigration(t *testing.T) {
 		},
 	}
 
-	firstDesired := tracker.PrepareDesiredServices(initial)
+	firstDesired := tracker.PrepareDesiredServices("k8s-prod", initial)
 	if len(firstDesired) != 2 || firstDesired[0].KnownNodeID != "" || firstDesired[1].KnownNodeID != "" {
 		t.Fatalf("unexpected initial desired services: %+v", firstDesired)
+	}
+	if firstDesired[0].WorkloadExternalPrefix == "" || firstDesired[1].WorkloadExternalPrefix == "" {
+		t.Errorf("expected WorkloadExternalPrefix populated on desired services: %+v", firstDesired)
 	}
 	tracker.RecordResult(initial, map[string]string{
 		"prod/api-v1-a/api":  "101",
@@ -212,7 +215,7 @@ func TestWorkloadTrackerRolloutAndMigration(t *testing.T) {
 		},
 	}
 
-	desired := tracker.PrepareDesiredServices(next)
+	desired := tracker.PrepareDesiredServices("k8s-prod", next)
 	if len(desired) != 3 {
 		t.Fatalf("len(desired) = %d, want 3", len(desired))
 	}

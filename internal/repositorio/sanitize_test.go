@@ -97,3 +97,25 @@ func TestValidNodeID(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalIDBuilders(t *testing.T) {
+	if got := ClusterExternalID("k8s-prod"); got != "k8s:k8s-prod:group" {
+		t.Errorf("ClusterExternalID() = %q", got)
+	}
+	if got := NodeExternalID("k8s-prod", "worker-01"); got != "k8s:k8s-prod:node:worker-01" {
+		t.Errorf("NodeExternalID() = %q", got)
+	}
+
+	longPrefix := ServiceWorkloadPrefix(
+		strings.Repeat("c", 60),
+		"Deployment/ns/"+strings.Repeat("w", 220),
+		"container",
+	)
+	slotID := ServiceSlotExternalID(longPrefix, 12)
+	if utf8.RuneCountInString(slotID) > MaxExternalIDLength {
+		t.Errorf("slot external ID exceeds MaxExternalIDLength: %d", utf8.RuneCountInString(slotID))
+	}
+	if !strings.HasSuffix(slotID, "#12") {
+		t.Errorf("expected #12 suffix on %q", slotID)
+	}
+}

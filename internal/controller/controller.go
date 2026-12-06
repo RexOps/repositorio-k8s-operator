@@ -396,7 +396,7 @@ func (c *Controller) tryReconcileFromListers(
 		return
 	}
 
-	if res.Created > 0 || res.Updated > 0 || res.Reparented > 0 || res.Unassigned > 0 || res.SkippedOrphans > 0 {
+	if res.Created > 0 || res.Updated > 0 || res.Reparented > 0 || res.Unassigned > 0 || res.Deleted > 0 || res.SkippedOrphans > 0 {
 		c.logger.Info(
 			"reconciled service tree",
 			"group_id", res.GroupID,
@@ -406,6 +406,7 @@ func (c *Controller) tryReconcileFromListers(
 			"updated", res.Updated,
 			"reparented", res.Reparented,
 			"unassigned", res.Unassigned,
+			"deleted", res.Deleted,
 			"skipped_orphans", res.SkippedOrphans,
 		)
 	}
@@ -421,7 +422,7 @@ func (c *Controller) reconcileSnapshot(
 	defer c.reconcileMu.Unlock()
 
 	desiredNodes, observedServices := BuildObservedState(nodes, pods, replicaSets, c.filter)
-	desiredServices := c.tracker.PrepareDesiredServices(observedServices)
+	desiredServices := c.tracker.PrepareDesiredServices(c.cfg.ClusterName, observedServices)
 
 	res, err := c.reconciler.Reconcile(ctx, repositorio.DesiredClusterState{
 		ClusterName: c.cfg.ClusterName,

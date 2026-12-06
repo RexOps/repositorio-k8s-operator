@@ -159,8 +159,8 @@ func (c Config) Validate(mode Mode) error {
 	if c.MissingRetryInterval <= 0 {
 		errs = append(errs, errors.New("REPOSITORIO_K8S_MISSING_RETRY_INTERVAL must be positive"))
 	}
-	if c.OrphanPolicy != "keep" && c.OrphanPolicy != "unassign" {
-		errs = append(errs, fmt.Errorf("REPOSITORIO_K8S_ORPHAN_POLICY must be \"keep\" or \"unassign\", got %q", c.OrphanPolicy))
+	if c.OrphanPolicy != "keep" && c.OrphanPolicy != "unassign" && c.OrphanPolicy != "delete" {
+		errs = append(errs, fmt.Errorf("REPOSITORIO_K8S_ORPHAN_POLICY must be \"keep\", \"unassign\", or \"delete\", got %q", c.OrphanPolicy))
 	}
 	if c.ImageCacheSize <= 0 {
 		errs = append(errs, errors.New("REPOSITORIO_K8S_IMAGE_CACHE_SIZE must be positive"))

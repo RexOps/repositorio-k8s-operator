@@ -56,6 +56,33 @@ func (f *threadSafeFakeRepo) SaveNode(_ context.Context, node repositorio.Node) 
 	return node, nil
 }
 
+func (f *threadSafeFakeRepo) DeleteNode(_ context.Context, nodeID string, cascade bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.deleteLocked(nodeID, cascade)
+}
+
+func (f *threadSafeFakeRepo) deleteLocked(nodeID string, cascade bool) error {
+	if _, ok := f.nodes[nodeID]; !ok {
+		return &repositorio.APIError{Method: "DELETE", Path: "/infrastructure/nodes/" + nodeID, StatusCode: 404}
+	}
+	var children []string
+	for id, n := range f.nodes {
+		if n.ParentID != nil && *n.ParentID == nodeID {
+			children = append(children, id)
+		}
+	}
+	if len(children) > 0 && !cascade {
+		return &repositorio.APIError{Method: "DELETE", Path: "/infrastructure/nodes/" + nodeID, StatusCode: 409}
+	}
+	for _, childID := range children {
+		_ = f.deleteLocked(childID, true)
+	}
+	delete(f.nodes, nodeID)
+	return nil
+}
+
 func (f *threadSafeFakeRepo) UploadSBOM(_ context.Context, _, _ string, _ []byte) (string, error) {
 	return "1", nil
 }
@@ -410,5 +437,185 @@ func TestControllerHealthServerLifecycle(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("Controller.Run() did not exit after cancel")
+	}
+}
+
+func TestControllerOrphanDeleteAndNodeRemoval(t *testing.T) {
+	t.Parallel()
+
+	kube := fake.NewClientset(
+		makeNode("node-a"),
+		makeNode("node-b"),
+		makePod("prod", "web-1", "node-a", corev1.PodRunning, "web"),
+	)
+	repo := newThreadSafeFakeRepo()
+	cfg := testControllerConfig()
+	cfg.OrphanPolicy = string(repositorio.OrphanPolicyDelete)
+
+	ctrl := New(cfg, discardLogger(), WithKubernetesClient(kube), WithRepositorioClient(repo))
+
+	res1, err := ctrl.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("initial ReconcileOnce() error = %v", err)
+	}
+	if len(res1.SystemIDs) != 2 || len(res1.ServiceIDs) != 1 {
+		t.Fatalf("unexpected initial result: %+v", res1)
+	}
+	nodeBID := res1.SystemIDs["node-b"]
+	webID := res1.ServiceIDs["prod/web-1/web"]
+
+	// Scale down pod and delete node-b.
+	if err := kube.CoreV1().Pods("prod").Delete(context.Background(), "web-1", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete(pod) error = %v", err)
+	}
+	if err := kube.CoreV1().Nodes().Delete(context.Background(), "node-b", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete(node-b) error = %v", err)
+	}
+
+	res2, err := ctrl.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("second ReconcileOnce() error = %v", err)
+	}
+	if res2.Deleted != 2 {
+		t.Errorf("Deleted = %d, want 2 (pod web-1 + node-b)", res2.Deleted)
+	}
+	snap := repo.snapshotNodes()
+	if _, exists := snap[webID]; exists {
+		t.Errorf("expected deleted service %q to be removed", webID)
+	}
+	if _, exists := snap[nodeBID]; exists {
+		t.Errorf("expected deleted node %q to be removed", nodeBID)
+	}
+}
+
+func TestControllerRollingUpdateSurgeCleanup(t *testing.T) {
+	t.Parallel()
+
+	isController := true
+	rs1 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-rs1",
+			Namespace: "prod",
+			OwnerReferences: []metav1.OwnerReference{
+				{Kind: "Deployment", Name: "api", Controller: &isController},
+			},
+		},
+	}
+	rs2 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-rs2",
+			Namespace: "prod",
+			OwnerReferences: []metav1.OwnerReference{
+				{Kind: "Deployment", Name: "api", Controller: &isController},
+			},
+		},
+	}
+	podOld := makePod("prod", "api-rs1-old", "node-a", corev1.PodRunning, "api")
+	podOld.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "api-rs1", Controller: &isController}}
+	podNew := makePod("prod", "api-rs2-new", "node-a", corev1.PodRunning, "api")
+	podNew.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "api-rs2", Controller: &isController}}
+
+	kube := fake.NewClientset(makeNode("node-a"), rs1, rs2, podOld)
+	repo := newThreadSafeFakeRepo()
+	cfg := testControllerConfig()
+	cfg.OrphanPolicy = string(repositorio.OrphanPolicyDelete)
+
+	ctrl := New(cfg, discardLogger(), WithKubernetesClient(kube), WithRepositorioClient(repo))
+	res1, err := ctrl.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ReconcileOnce #1 error = %v", err)
+	}
+	oldID := res1.ServiceIDs["prod/api-rs1-old/api"]
+
+	// During maxSurge rollout, both pods are briefly running at the same time.
+	if _, err := kube.CoreV1().Pods("prod").Create(context.Background(), podNew, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Create(podNew) error = %v", err)
+	}
+	res2, err := ctrl.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ReconcileOnce #2 (surge) error = %v", err)
+	}
+	newID := res2.ServiceIDs["prod/api-rs2-new/api"]
+	if newID == oldID {
+		t.Fatalf("expected distinct service IDs while both surge pods run")
+	}
+
+	// Old pod finishes terminating -> delete policy removes oldID cleanly.
+	if err := kube.CoreV1().Pods("prod").Delete(context.Background(), "api-rs1-old", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete(podOld) error = %v", err)
+	}
+	res3, err := ctrl.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ReconcileOnce #3 (post-surge) error = %v", err)
+	}
+	if res3.Deleted != 1 {
+		t.Errorf("Deleted = %d, want 1", res3.Deleted)
+	}
+	snap := repo.snapshotNodes()
+	if _, exists := snap[oldID]; exists {
+		t.Errorf("expected old surge pod %q to be deleted", oldID)
+	}
+	if _, exists := snap[newID]; !exists {
+		t.Errorf("expected new pod %q to remain", newID)
+	}
+}
+
+func TestControllerRestartMidRolloutPreservesNodeByExternalID(t *testing.T) {
+	t.Parallel()
+
+	isController := true
+	rs1 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-rs1",
+			Namespace: "prod",
+			OwnerReferences: []metav1.OwnerReference{
+				{Kind: "Deployment", Name: "api", Controller: &isController},
+			},
+		},
+	}
+	rs2 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api-rs2",
+			Namespace: "prod",
+			OwnerReferences: []metav1.OwnerReference{
+				{Kind: "Deployment", Name: "api", Controller: &isController},
+			},
+		},
+	}
+	pod1 := makePod("prod", "api-rs1-aaa", "node-a", corev1.PodRunning, "api")
+	pod1.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "api-rs1", Controller: &isController}}
+
+	kube := fake.NewClientset(makeNode("node-a"), makeNode("node-b"), rs1, rs2, pod1)
+	repo := newThreadSafeFakeRepo()
+	cfg := testControllerConfig()
+	cfg.OrphanPolicy = string(repositorio.OrphanPolicyDelete)
+
+	ctrl1 := New(cfg, discardLogger(), WithKubernetesClient(kube), WithRepositorioClient(repo))
+	res1, err := ctrl1.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ctrl1.ReconcileOnce() error = %v", err)
+	}
+	origID := res1.ServiceIDs["prod/api-rs1-aaa/api"]
+
+	// Pod restarts with new name on node-b while a brand-new Controller instance takes over.
+	if err := kube.CoreV1().Pods("prod").Delete(context.Background(), "api-rs1-aaa", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete(pod1) error = %v", err)
+	}
+	pod2 := makePod("prod", "api-rs2-bbb", "node-b", corev1.PodRunning, "api")
+	pod2.OwnerReferences = []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "api-rs2", Controller: &isController}}
+	if _, err := kube.CoreV1().Pods("prod").Create(context.Background(), pod2, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("Create(pod2) error = %v", err)
+	}
+
+	ctrl2 := New(cfg, discardLogger(), WithKubernetesClient(kube), WithRepositorioClient(repo))
+	res2, err := ctrl2.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("ctrl2.ReconcileOnce() error = %v", err)
+	}
+	if res2.ServiceIDs["prod/api-rs2-bbb/api"] != origID {
+		t.Fatalf("expected restarted controller to reuse service ID %q via externalId, got %q", origID, res2.ServiceIDs["prod/api-rs2-bbb/api"])
+	}
+	if res2.Deleted != 0 {
+		t.Errorf("expected 0 deletions when externalId matched across restart, got %d", res2.Deleted)
 	}
 }

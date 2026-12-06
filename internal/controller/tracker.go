@@ -36,9 +36,9 @@ func NewWorkloadTracker() *WorkloadTracker {
 	}
 }
 
-// PrepareDesiredServices enriches observed services with KnownNodeID and PreviousName hints
-// from previously reconciled workloads.
-func (t *WorkloadTracker) PrepareDesiredServices(observed []ObservedService) []repositorio.DesiredService {
+// PrepareDesiredServices enriches observed services with KnownNodeID, PreviousName,
+// and WorkloadExternalPrefix hints from previously reconciled workloads.
+func (t *WorkloadTracker) PrepareDesiredServices(clusterName string, observed []ObservedService) []repositorio.DesiredService {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
@@ -67,9 +67,10 @@ func (t *WorkloadTracker) PrepareDesiredServices(observed []ObservedService) []r
 	desired := make([]repositorio.DesiredService, 0, len(observed))
 	for _, obs := range observed {
 		item := repositorio.DesiredService{
-			Key:      obs.ServiceKey,
-			Name:     obs.ServiceName,
-			NodeName: obs.NodeName,
+			Key:                    obs.ServiceKey,
+			Name:                   obs.ServiceName,
+			NodeName:               obs.NodeName,
+			WorkloadExternalPrefix: repositorio.ServiceWorkloadPrefix(clusterName, obs.WorkloadKey, obs.ContainerName),
 		}
 
 		if prev, ok := t.entries[obs.ServiceKey]; ok && prev.repositorioID != "" {

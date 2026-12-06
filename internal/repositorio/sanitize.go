@@ -3,6 +3,7 @@ package repositorio
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"path"
 	"strconv"
 	"strings"
@@ -15,6 +16,52 @@ const hashSuffixBytes = 8 // 16 hex characters
 // with a deterministic SHA-256 suffix when truncation is required.
 func SanitizeName(name string) string {
 	return truncateWithHash(cleanLabel(name), MaxNameLength)
+}
+
+// SanitizeExternalID strips control characters, trims whitespace, and enforces MaxExternalIDLength
+// with a deterministic SHA-256 suffix when truncation is required.
+func SanitizeExternalID(id string) string {
+	return truncateWithHash(cleanLabel(id), MaxExternalIDLength)
+}
+
+// ClusterExternalID returns the deterministic external identifier for a cluster group node.
+func ClusterExternalID(clusterName string) string {
+	cleaned := SanitizeName(clusterName)
+	if cleaned == "" {
+		return ""
+	}
+	return SanitizeExternalID("k8s:" + cleaned + ":group")
+}
+
+// NodeExternalID returns the deterministic external identifier for a compute node system.
+func NodeExternalID(clusterName, nodeName string) string {
+	c := SanitizeName(clusterName)
+	n := SanitizeName(nodeName)
+	if c == "" || n == "" {
+		return ""
+	}
+	return SanitizeExternalID("k8s:" + c + ":node:" + n)
+}
+
+// ServiceWorkloadPrefix returns the deterministic external ID prefix shared by replicas of one workload container.
+func ServiceWorkloadPrefix(clusterName, workloadKey, containerName string) string {
+	c := SanitizeName(clusterName)
+	w := cleanLabel(workloadKey)
+	cn := cleanLabel(containerName)
+	if c == "" || w == "" || cn == "" {
+		return ""
+	}
+	// Reserve 16 runes for the "#<slot>" replica suffix inside MaxExternalIDLength.
+	return truncateWithHash("k8s:"+c+":wl:"+w+":"+cn, MaxExternalIDLength-16)
+}
+
+// ServiceSlotExternalID formats a concrete replica slot external identifier from a workload prefix.
+func ServiceSlotExternalID(prefix string, slot int) string {
+	cleaned := cleanLabel(prefix)
+	if cleaned == "" {
+		return ""
+	}
+	return SanitizeExternalID(fmt.Sprintf("%s#%d", cleaned, slot))
 }
 
 // SanitizeEnvironment strips control characters, trims whitespace, and enforces MaxEnvironmentLength.

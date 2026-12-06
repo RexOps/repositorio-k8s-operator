@@ -274,10 +274,30 @@ func TestHTTPClientEndpointsAndErrors(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":"Dieser Name wird auf derselben Ebene bereits verwendet."}`)
 				return
 			}
+			extID, _ := raw["externalId"].(string)
 			w.WriteHeader(http.StatusCreated)
+			if extID != "" {
+				_, _ = fmt.Fprintf(w, `{"id":"5","kind":"group","parentId":null,"name":"k8s","externalId":%q}`, extID)
+				return
+			}
 			_, _ = io.WriteString(w, `{"id":"5","kind":"group","parentId":null,"name":"k8s"}`)
 
 		case r.Method == http.MethodPut && r.URL.Path == "/_repositorio/admin/infrastructure/nodes/99":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"Eintrag nicht gefunden."}`)
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/_repositorio/admin/infrastructure/nodes/5":
+			if r.URL.Query().Get("cascade") == "1" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"Der Eintrag enthält noch untergeordnete Einträge."}`)
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/_repositorio/admin/infrastructure/nodes/12":
+			w.WriteHeader(http.StatusNoContent)
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/_repositorio/admin/infrastructure/nodes/99":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = io.WriteString(w, `{"error":"Eintrag nicht gefunden."}`)
 
@@ -313,9 +333,26 @@ func TestHTTPClientEndpointsAndErrors(t *testing.T) {
 		t.Fatalf("NewHTTPClient() error = %v", err)
 	}
 
-	created, err := client.SaveNode(context.Background(), Node{Kind: NodeKindGroup, Name: "k8s"})
-	if err != nil || created.ID != "5" {
+	extID := "k8s:k8s:group"
+	created, err := client.SaveNode(context.Background(), Node{Kind: NodeKindGroup, Name: "k8s", ExternalID: &extID})
+	if err != nil || created.ID != "5" || created.ExternalID == nil || *created.ExternalID != extID {
 		t.Fatalf("SaveNode(create) = %+v, err = %v", created, err)
+	}
+
+	if err := client.DeleteNode(context.Background(), "12", false); err != nil {
+		t.Fatalf("DeleteNode(leaf) error = %v", err)
+	}
+	if err := client.DeleteNode(context.Background(), "5", false); !errors.Is(err, ErrConflict) {
+		t.Errorf("expected ErrConflict when deleting parent without cascade, got %v", err)
+	}
+	if err := client.DeleteNode(context.Background(), "5", true); err != nil {
+		t.Fatalf("DeleteNode(cascade) error = %v", err)
+	}
+	if err := client.DeleteNode(context.Background(), "99", false); !errors.Is(err, ErrNotFound) {
+		t.Errorf("expected ErrNotFound, got %v", err)
+	}
+	if err := client.DeleteNode(context.Background(), "bad", false); err == nil {
+		t.Errorf("expected error for invalid node ID in DeleteNode")
 	}
 
 	_, err = client.SaveNode(context.Background(), Node{Kind: NodeKindGroup, Name: "duplicate"})

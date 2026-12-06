@@ -72,22 +72,41 @@ func FindNodeTargetIDs(overview repositorio.Overview, clusterName, nodeName stri
 		return "", nil
 	}
 
+	clusterExtID := repositorio.ClusterExternalID(sanitizedCluster)
 	var groupID string
 	for _, n := range overview.Nodes {
-		if n.Kind == repositorio.NodeKindGroup && strings.EqualFold(n.Name, sanitizedCluster) {
+		if n.Kind == repositorio.NodeKindGroup && clusterExtID != "" && n.ExternalID != nil && *n.ExternalID == clusterExtID {
 			groupID = n.ID
 			break
+		}
+	}
+	if groupID == "" {
+		for _, n := range overview.Nodes {
+			if n.Kind == repositorio.NodeKindGroup && strings.EqualFold(n.Name, sanitizedCluster) {
+				groupID = n.ID
+				break
+			}
 		}
 	}
 	if groupID == "" {
 		return "", nil
 	}
 
+	nodeExtID := repositorio.NodeExternalID(sanitizedCluster, sanitizedNode)
 	var systemID string
 	for _, n := range overview.Nodes {
-		if n.Kind == repositorio.NodeKindSystem && n.ParentID != nil && *n.ParentID == groupID && strings.EqualFold(n.Name, sanitizedNode) {
+		if n.Kind == repositorio.NodeKindSystem && n.ParentID != nil && *n.ParentID == groupID &&
+			nodeExtID != "" && n.ExternalID != nil && *n.ExternalID == nodeExtID {
 			systemID = n.ID
 			break
+		}
+	}
+	if systemID == "" {
+		for _, n := range overview.Nodes {
+			if n.Kind == repositorio.NodeKindSystem && n.ParentID != nil && *n.ParentID == groupID && strings.EqualFold(n.Name, sanitizedNode) {
+				systemID = n.ID
+				break
+			}
 		}
 	}
 	if systemID == "" {

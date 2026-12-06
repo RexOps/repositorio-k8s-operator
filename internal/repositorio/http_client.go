@@ -149,6 +149,7 @@ type saveNodePayload struct {
 	ParentID    *string  `json:"parentId"`
 	Name        string   `json:"name"`
 	Environment *string  `json:"environment,omitempty"`
+	ExternalID  *string  `json:"externalId,omitempty"`
 }
 
 // SaveNode creates a new Service Tree node when node.ID is empty or updates an existing node otherwise.
@@ -173,9 +174,10 @@ func (c *HTTPClient) SaveNode(ctx context.Context, node Node) (Node, error) {
 	}
 
 	payload := saveNodePayload{
-		Kind:     node.Kind,
-		ParentID: node.ParentID,
-		Name:     node.Name,
+		Kind:       node.Kind,
+		ParentID:   node.ParentID,
+		Name:       node.Name,
+		ExternalID: node.ExternalID,
 	}
 	if node.Kind == NodeKindSystem {
 		payload.Environment = node.Environment
@@ -199,6 +201,28 @@ func (c *HTTPClient) SaveNode(ctx context.Context, node Node) (Node, error) {
 		return Node{}, fmt.Errorf("decode saved node: %w", err)
 	}
 	return saved, nil
+}
+
+// DeleteNode removes an existing Service Tree node by ID, optionally cascading to descendants.
+func (c *HTTPClient) DeleteNode(ctx context.Context, nodeID string, cascade bool) error {
+	if !ValidNodeID(nodeID) {
+		return fmt.Errorf("invalid node ID %q", nodeID)
+	}
+
+	endpoint := "/infrastructure/nodes/" + nodeID
+	var query url.Values
+	if cascade {
+		query = url.Values{"cascade": {"1"}}
+	}
+
+	status, body, err := c.doAuthorized(ctx, http.MethodDelete, endpoint, query, "", nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusNoContent {
+		return newAPIError(http.MethodDelete, endpoint, status, body)
+	}
+	return nil
 }
 
 type importIDResponse struct {

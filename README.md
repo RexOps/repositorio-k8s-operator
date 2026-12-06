@@ -32,7 +32,7 @@ devenv shell -- kustomize build deploy/base
 | `REPOSITORIO_SESSION_TOKEN` | Both | — | Existing 64-hex Repositorio session token (alternative to username/password). |
 | `REPOSITORIO_K8S_CLUSTER_NAME` | Both | — | Cluster name mapped to the top-level Service Tree `group`. |
 | `REPOSITORIO_K8S_ENVIRONMENT` | Controller | `Produktion` | Environment label assigned to compute node `system` entries. |
-| `REPOSITORIO_K8S_ORPHAN_POLICY` | Controller | `keep` | How to handle stopped workloads (`keep` or `unassign`). |
+| `REPOSITORIO_K8S_ORPHAN_POLICY` | Controller | `keep` | How to handle removed workloads and nodes (`keep`, `unassign`, or `delete`). |
 | `REPOSITORIO_K8S_INCLUDE_NAMESPACES` | Both | — | Optional comma-separated namespace allowlist. |
 | `REPOSITORIO_K8S_EXCLUDE_NAMESPACES` | Both | — | Optional comma-separated namespace denylist. |
 | `REPOSITORIO_K8S_RESYNC_INTERVAL` | Both | `5m` | Informer resync and periodic reconciliation interval. |

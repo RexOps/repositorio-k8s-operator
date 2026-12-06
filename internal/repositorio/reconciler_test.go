@@ -55,7 +55,7 @@ func (f *fakeRepositorio) SaveNode(_ context.Context, node Node) (Node, error) {
 		return Node{}, &APIError{Method: "POST", Path: "/infrastructure/nodes", StatusCode: 409, Message: "conflict"}
 	}
 
-	// Enforce Repositorio uniqueness: (coalesce(parent_id, -1/0), lower(name)).
+	// Enforce Repositorio uniqueness: (coalesce(parent_id, -1/0), lower(name)) and external_id.
 	for _, existing := range f.nodes {
 		if existing.ID == node.ID {
 			continue
@@ -65,6 +65,9 @@ func (f *fakeRepositorio) SaveNode(_ context.Context, node Node) (Node, error) {
 				return Node{}, &APIError{Method: "SAVE", Path: "/infrastructure/nodes", StatusCode: 409, Message: "duplicate"}
 			}
 		}
+		if node.ExternalID != nil && *node.ExternalID != "" && existing.ExternalID != nil && *existing.ExternalID == *node.ExternalID {
+			return Node{}, &APIError{Method: "SAVE", Path: "/infrastructure/nodes", StatusCode: 409, Message: "duplicate externalId"}
+		}
 	}
 
 	if node.ID == "" {
@@ -73,6 +76,26 @@ func (f *fakeRepositorio) SaveNode(_ context.Context, node Node) (Node, error) {
 	}
 	f.nodes[node.ID] = node
 	return node, nil
+}
+
+func (f *fakeRepositorio) DeleteNode(_ context.Context, nodeID string, cascade bool) error {
+	if _, ok := f.nodes[nodeID]; !ok {
+		return &APIError{Method: "DELETE", Path: "/infrastructure/nodes/" + nodeID, StatusCode: 404, Message: "not found"}
+	}
+	var children []string
+	for id, n := range f.nodes {
+		if n.ParentID != nil && *n.ParentID == nodeID {
+			children = append(children, id)
+		}
+	}
+	if len(children) > 0 && !cascade {
+		return &APIError{Method: "DELETE", Path: "/infrastructure/nodes/" + nodeID, StatusCode: 409, Message: "has children"}
+	}
+	for _, childID := range children {
+		_ = f.DeleteNode(context.Background(), childID, true)
+	}
+	delete(f.nodes, nodeID)
+	return nil
 }
 
 func (f *fakeRepositorio) UploadSBOM(_ context.Context, _, _ string, _ []byte) (string, error) {
@@ -173,9 +196,12 @@ func TestReconcilerPodMigrationAndDeploymentRollout(t *testing.T) {
 	if res.Reparented != 2 {
 		t.Errorf("Reparented = %d, want 2", res.Reparented)
 	}
-	// System node-a had environment updated (OldEnv -> Produktion) + pod-1 renamed.
-	if res.Updated != 2 {
-		t.Errorf("Updated = %d, want 2", res.Updated)
+	// Group, node-a (env + externalId), node-b (externalId backfill), and pod-1 (rename) were updated.
+	if res.Updated != 4 {
+		t.Errorf("Updated = %d, want 4", res.Updated)
+	}
+	if got := fake.nodes["1"].ExternalID; got == nil || *got != ClusterExternalID("k8s-prod") {
+		t.Errorf("expected group externalId backfilled, got %v", got)
 	}
 	if got := fake.nodes["10"]; got.Name != "default/api-new-def" || got.ParentID == nil || *got.ParentID != "3" {
 		t.Errorf("unexpected updated node 10: %+v", got)
@@ -240,6 +266,73 @@ func TestReconcilerConflictResolutionAndOrphanPolicies(t *testing.T) {
 		}
 		if fake.nodes["11"].ParentID != nil {
 			t.Errorf("expected node 11 parentId to be nil, got %v", *fake.nodes["11"].ParentID)
+		}
+	})
+
+	t.Run("delete policy removes orphaned services and systems while protecting systems with unmanaged children", func(t *testing.T) {
+		fake := newFakeRepositorio(
+			Node{ID: "1", Kind: NodeKindGroup, ParentID: nil, Name: "k8s-prod"},
+			Node{ID: "2", Kind: NodeKindSystem, ParentID: strPtr("1"), Name: "node-a", Environment: strPtr("Produktion")},
+			Node{ID: "3", Kind: NodeKindSystem, ParentID: strPtr("1"), Name: "node-removed", Environment: strPtr("Produktion")},
+			Node{ID: "4", Kind: NodeKindSystem, ParentID: strPtr("1"), Name: "node-has-project", Environment: strPtr("Produktion")},
+			Node{ID: "10", Kind: NodeKindService, ParentID: strPtr("2"), Name: "default/active"},
+			Node{ID: "11", Kind: NodeKindService, ParentID: strPtr("3"), Name: "default/gone"},
+			Node{ID: "12", Kind: NodeKindProject, ParentID: strPtr("4"), Name: "manual-project"},
+		)
+
+		reconciler := NewReconciler(fake, OrphanPolicyDelete)
+		res, err := reconciler.Reconcile(context.Background(), DesiredClusterState{
+			ClusterName: "k8s-prod",
+			Environment: "Produktion",
+			Nodes:       []DesiredNode{{Name: "node-a"}},
+			Services: []DesiredService{
+				{Key: "active", Name: "default/active", NodeName: "node-a"},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+		if res.Deleted != 2 || res.SkippedOrphans != 1 {
+			t.Errorf("Deleted=%d SkippedOrphans=%d, want 2 (service 11 + system 3) and 1 (system 4)", res.Deleted, res.SkippedOrphans)
+		}
+		if _, exists := fake.nodes["11"]; exists {
+			t.Errorf("expected orphan service 11 to be deleted")
+		}
+		if _, exists := fake.nodes["3"]; exists {
+			t.Errorf("expected orphan system 3 to be deleted")
+		}
+		if _, exists := fake.nodes["4"]; !exists {
+			t.Errorf("expected system 4 with unmanaged child project to be preserved")
+		}
+	})
+
+	t.Run("externalId matches renamed nodes and workload prefix survives controller restart", func(t *testing.T) {
+		prefix := ServiceWorkloadPrefix("k8s-prod", "Deployment/prod/api", "api")
+		slot0 := ServiceSlotExternalID(prefix, 0)
+		fake := newFakeRepositorio(
+			Node{ID: "1", Kind: NodeKindGroup, ParentID: nil, Name: "Manually Renamed Cluster", ExternalID: strPtr(ClusterExternalID("k8s-prod"))},
+			Node{ID: "2", Kind: NodeKindSystem, ParentID: strPtr("1"), Name: "node-a", Environment: strPtr("Produktion"), ExternalID: strPtr(NodeExternalID("k8s-prod", "node-a"))},
+			Node{ID: "10", Kind: NodeKindService, ParentID: strPtr("2"), Name: "prod/api-old-111", ExternalID: strPtr(slot0)},
+		)
+
+		reconciler := NewReconciler(fake, OrphanPolicyDelete)
+		res, err := reconciler.Reconcile(context.Background(), DesiredClusterState{
+			ClusterName: "k8s-prod",
+			Environment: "Produktion",
+			Nodes:       []DesiredNode{{Name: "node-a"}},
+			Services: []DesiredService{
+				// Simulates fresh controller with no KnownNodeID or PreviousName, only WorkloadExternalPrefix.
+				{Key: "prod/api-new-222/api", Name: "prod/api-new-222", NodeName: "node-a", WorkloadExternalPrefix: prefix},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Reconcile() error = %v", err)
+		}
+		if res.GroupID != "1" || res.SystemIDs["node-a"] != "2" || res.ServiceIDs["prod/api-new-222/api"] != "10" {
+			t.Errorf("expected externalId matching to reuse group=1 system=2 service=10, got %+v", res)
+		}
+		if fake.nodes["10"].Name != "prod/api-new-222" {
+			t.Errorf("expected node 10 renamed to prod/api-new-222, got %q", fake.nodes["10"].Name)
 		}
 	})
 }

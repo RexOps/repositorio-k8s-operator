@@ -27,6 +27,8 @@ const (
 	MaxEnvironmentLength = 60
 	// MaxFilenameLength is the maximum allowed length for uploaded SBOM filenames.
 	MaxFilenameLength = 255
+	// MaxExternalIDLength is the maximum allowed length for external node identifiers.
+	MaxExternalIDLength = 255
 	// MaxSBOMBytes is the maximum SBOM upload payload size accepted by Repositorio (10 MiB).
 	MaxSBOMBytes = 10 * 1024 * 1024
 )
@@ -81,6 +83,7 @@ type Node struct {
 	ParentID    *string  `json:"parentId"`
 	Name        string   `json:"name"`
 	Environment *string  `json:"environment,omitempty"`
+	ExternalID  *string  `json:"externalId,omitempty"`
 	PositionX   *int     `json:"positionX,omitempty"`
 	PositionY   *int     `json:"positionY,omitempty"`
 }
@@ -122,6 +125,7 @@ type Overview struct {
 type Client interface {
 	Overview(ctx context.Context) (Overview, error)
 	SaveNode(ctx context.Context, node Node) (Node, error)
+	DeleteNode(ctx context.Context, nodeID string, cascade bool) error
 	UploadSBOM(ctx context.Context, targetNodeID, filename string, document []byte) (string, error)
 	RescanImport(ctx context.Context, importID string) (string, error)
 }

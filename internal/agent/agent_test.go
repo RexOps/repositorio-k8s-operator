@@ -61,6 +61,10 @@ func (s *stubRepoClient) SaveNode(_ context.Context, node repositorio.Node) (rep
 	return node, nil
 }
 
+func (s *stubRepoClient) DeleteNode(_ context.Context, _ string, _ bool) error {
+	return nil
+}
+
 func (s *stubRepoClient) UploadSBOM(_ context.Context, targetNodeID, filename string, document []byte) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -689,7 +693,7 @@ func TestEndToEndControllerAndAgent(t *testing.T) {
 		RepositorioURL:      srv.URL,
 		RepositorioUser:     "admin",
 		RepositorioPassword: "secret",
-		OrphanPolicy:        "keep",
+		OrphanPolicy:        "delete",
 		NodeName:            "node-a",
 		HostRootPath:        hostRoot,
 		ImageCacheSize:      16,
@@ -782,6 +786,27 @@ func TestEndToEndControllerAndAgent(t *testing.T) {
 	if !ok || svcNode.Name != "prod/api-v2-bbb" || svcNode.ParentID == nil || *svcNode.ParentID != nodeBID {
 		t.Errorf("unexpected rolled-out service node: %+v (want name prod/api-v2-bbb under %s)", svcNode, nodeBID)
 	}
+
+	// 5. Scale down deployment and remove node-a -> delete orphan policy removes both cleanly.
+	if err := kube.CoreV1().Pods("prod").Delete(context.Background(), "api-v2-bbb", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete(pod2) error = %v", err)
+	}
+	if err := kube.CoreV1().Nodes().Delete(context.Background(), "node-a", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("Delete(node-a) error = %v", err)
+	}
+	reconcileRes3, err := ctrl.ReconcileOnce(context.Background())
+	if err != nil {
+		t.Fatalf("scale-down ReconcileOnce() error = %v", err)
+	}
+	if reconcileRes3.Deleted != 2 {
+		t.Errorf("Deleted = %d, want 2 (service + node-a)", reconcileRes3.Deleted)
+	}
+	if _, ok := repoSrv.node(serviceID); ok {
+		t.Errorf("expected scaled-down service %q to be deleted", serviceID)
+	}
+	if _, ok := repoSrv.node(nodeAID); ok {
+		t.Errorf("expected removed node-a %q to be deleted", nodeAID)
+	}
 }
 
 type e2eRepositorioServer struct {
@@ -856,6 +881,35 @@ func (s *e2eRepositorioServer) ServeHTTP(w http.ResponseWriter, r *http.Request)
 		s.nodes[id] = n
 		w.WriteHeader(http.StatusOK)
 		_ = json.NewEncoder(w).Encode(n)
+
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/_repositorio/admin/infrastructure/nodes/"):
+		id := strings.TrimPrefix(r.URL.Path, "/_repositorio/admin/infrastructure/nodes/")
+		if _, exists := s.nodes[id]; !exists {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":"Eintrag nicht gefunden."}`)
+			return
+		}
+		cascade := r.URL.Query().Get("cascade") == "1"
+		var children []string
+		for childID, node := range s.nodes {
+			if node.ParentID != nil && *node.ParentID == id {
+				children = append(children, childID)
+			}
+		}
+		if len(children) > 0 && !cascade {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, `{"error":"Der Eintrag enthält noch untergeordnete Einträge."}`)
+			return
+		}
+		for _, childID := range children {
+			delete(s.nodes, childID)
+			delete(s.latest, childID)
+			delete(s.docs, childID)
+		}
+		delete(s.nodes, id)
+		delete(s.latest, id)
+		delete(s.docs, id)
+		w.WriteHeader(http.StatusNoContent)
 
 	case r.Method == http.MethodPost && r.URL.Path == "/_repositorio/admin/infrastructure/imports":
 		target := r.URL.Query().Get("target")
