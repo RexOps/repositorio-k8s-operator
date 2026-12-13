@@ -4,9 +4,9 @@ go 1.27.4
 
 require (
 	github.com/anchore/syft v1.57.2
-	k8s.io/api v0.37.3
-	k8s.io/apimachinery v0.37.3
-	k8s.io/client-go v0.37.3
+	k8s.io/api v0.37.4
+	k8s.io/apimachinery v0.37.4
+	k8s.io/client-go v0.37.4
 	modernc.org/sqlite v1.61.1
 )
 
